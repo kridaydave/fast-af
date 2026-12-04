@@ -15,6 +15,14 @@
 # (tokenizer.apply_chat_template + the fixed instruction in
 # bench/humaneval.py). The mode is never inferred from the repo name.
 # humaneval_n selects the slice (50 default; 164 for the G0 calibration run).
+#
+# Decode policy: a row that the decode audit (bench/audit_decode.py) can run
+# declares decode_policy: <name> from the frozen registry in
+# bench/decode_policy.py. The policy is the sampler, hashed over its exact
+# settings; a row's own sampler knobs must agree with it or the audit refuses
+# the row. See docs/DECODE_POLICY.md. Rows without the field (the cached
+# approximation, int4, dllm) are not audited and their decode settings are
+# not covered by this registry.
 
 common:
   prompt_len: 1024      # tokens in — enforced by fit_prompt() in run.py
@@ -33,6 +41,7 @@ models:
     backend: hf
     repo: HuggingFaceTB/SmolLM2-135M-Instruct
     quant: null
+    decode_policy: ar-greedy-v0  # audit control arm: greedy AR at forced length
     humaneval: true
     eval_prompt: chat       # instruct model: raw continuation produced prose
     note: "135M AR, Apache-2.0, L1 yardstick"
@@ -74,6 +83,7 @@ models:
   - id: smoldlm-144m
     backend: custom
     repo: HoangHa/smoldlm-144m
+    decode_policy: greedy-baseline-v0  # the policy every recorded row used
     block_size: 32
     steps: 8
     confidence: 0.9

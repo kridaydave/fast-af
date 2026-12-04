@@ -1,0 +1,67 @@
+{
+  "prompt_set_id": "decode-audit-v1",
+  "frozen_at_utc": "2026-12-04",
+  "note": "Frozen before any audit output was inspected. Prompts are this project's own: eight Python prefixes that end mid-construct (a continuation completes the program) and four English prose openings. No HumanEval or MBPP problem text is used. The sha256 of this file's exact bytes is held in bench/audit_decode.py and pinned by tests/test_decode_policy.py, so any edit is a hard failure rather than a silent prompt change.",
+  "prompts": [
+    {
+      "id": "code-01",
+      "kind": "code",
+      "text": "import json\nfrom dataclasses import dataclass, field\n\n\n@dataclass\nclass RunConfig:\n    model: str\n    steps: int = 16\n    blocks: list = field(default_factory=list)\n\n\ndef load_config(path):\n    with open(path) as stream:\n        raw = json.load(stream)\n    return RunConfig("
+    },
+    {
+      "id": "code-02",
+      "kind": "code",
+      "text": "import time\n\n\ndef backoff_delays(attempts, base=0.5, cap=30.0):\n    delay = base\n    for _ in range(attempts):\n        yield delay\n        delay = min(delay * 2, cap)\n\n\ndef retry(fn, attempts=5, base=0.5, cap=30.0):\n    last = None\n    for delay in backoff_delays(attempts, base, cap):\n        try:\n            return fn()\n        except TimeoutError as error:\n            last = error\n            time.sleep(delay)"
+    },
+    {
+      "id": "code-03",
+      "kind": "code",
+      "text": "class TokenBucket:\n    def __init__(self, rate, capacity):\n        self.rate = rate\n        self.capacity = capacity\n        self.tokens = capacity\n        self.updated = 0.0\n\n    def refill(self, now):\n        gained = (now - self.updated) * self.rate\n        self.tokens = min(self.capacity, self.tokens + gained)\n        self.updated = now\n\n    def take(self, amount, now):"
+    },
+    {
+      "id": "code-04",
+      "kind": "code",
+      "text": "def corrupt_tokens(tokens, rng, mask_prob):\n    corrupted = list(tokens)\n    for index in range(len(corrupted)):\n        if rng.random() < mask_prob:"
+    },
+    {
+      "id": "code-05",
+      "kind": "code",
+      "text": "def run_machine(transitions, start, stream):\n    state = start\n    output = []\n    for symbol in stream:\n        table = transitions.get(state)\n        if table is None or symbol not in table:\n            break\n        state = table[symbol]"
+    },
+    {
+      "id": "code-06",
+      "kind": "code",
+      "text": "import logging\n\n\nclass PrefixFormatter(logging.Formatter):\n    def __init__(self, prefix):\n        super().__init__()\n        self.prefix = prefix\n\n    def format(self, record):\n        message = super().format(record)\n        return"
+    },
+    {
+      "id": "code-07",
+      "kind": "code",
+      "text": "def chunks(text, size):\n    start = 0\n    while start < len(text):\n        yield text[start:start + size]\n        start += size\n\n\ndef chunk_documents(documents, size, limit):\n    out = []\n    for document in documents:\n        for piece in chunks(document, size):\n            if len(out) >= limit:"
+    },
+    {
+      "id": "code-08",
+      "kind": "code",
+      "text": "import argparse\n\n\ndef parse_args(argv):\n    parser = argparse.ArgumentParser()\n    parser.add_argument(\"--model\", required=True)\n    parser.add_argument(\"--steps\", type=int, default=8)\n    parser.add_argument(\"--out\")\n    args = parser.parse_args(argv)\n    if args.steps < 1:"
+    },
+    {
+      "id": "prose-01",
+      "kind": "prose",
+      "text": "Diffusion language models generate text in blocks rather than one token at a time. Each block starts as a set of masked positions and is denoised over several passes, with the most confident predictions committed first. The trade-off is"
+    },
+    {
+      "id": "prose-02",
+      "kind": "prose",
+      "text": "A tokenizer fixes the vocabulary a model can use. Its merges are learned from a corpus sample, so the vocabulary reflects that sample's language mix. When the corpus is mostly Python code,"
+    },
+    {
+      "id": "prose-03",
+      "kind": "prose",
+      "text": "The weekly compute allowance is the binding constraint on this project. It resets every week, it is not a lifetime budget, and every session that touches a GPU is charged against it. Planning a training run therefore starts with"
+    },
+    {
+      "id": "prose-04",
+      "kind": "prose",
+      "text": "A benchmark number is comparable to another benchmark number only when the measurement protocol is the same. Batching, prompt length, output length, sampling temperature and the stopping rule all change throughput, and a harness that reports tokens per second without reporting tokens emitted"
+    }
+  ]
+}
