@@ -1,11 +1,21 @@
 # Matched-compute learning comparison: D1 hybrid vs a causal AR baseline
 
 **Protocol version `learning-comparison-v1`, frozen 2026-12-04, before any
-comparison result exists.** No held-out number from either arm existed when this
-file was committed; the only numbers below predate it and are labelled: the
-fixture's own statistics, the two arms' parameter counts (MEASURED by
-instantiating the models on CPU), and one arm's measured step time from a
-five-step correctness probe that crashed before producing any evaluation.
+three-seed screen result exists.** The revision history is part of the record:
+
+1. The protocol was committed at a 60-step budget while no held-out number from
+   either arm existed. The numbers available then are still the only pre-result
+   numbers: the fixture's statistics, both arms' parameter counts (MEASURED by
+   instantiating the models on CPU), and one arm's step time from a five-step
+   correctness probe that crashed before any evaluation.
+2. The first arm pair at 60 steps then measured 188 s wall, which projected the
+   three-seed screen to about 564 s and fired this document's own budget clause.
+   That pair's held-out numbers exist and are disclosed in full in §5 and in
+   `results_learning_comparison_cpu.json`; by the clause they contribute **no
+   verdict**.
+3. This revision records the 30-step budget that clause mandates, **before** any
+   three-seed result. No margin, seed, sample size or metric changed — only the
+   step count, which the clause pre-authorised.
 
 The question PROJECT_PLAN leaves open is whether the D1 forward-GDN/block-attention
 hybrid is the right seed for the agreed general-purpose base. This document
@@ -34,7 +44,7 @@ re-reads it as such.
 ## 2. The two arms
 
 **Scale, before anything else: this is a synthetic `smoke_only` fixture at 0.89M
-parameters, 60 steps and 3 seeds.** It is a screen, not a learning result, and
+parameters, 30 steps and 3 seeds.** It is a screen, not a learning result, and
 every verdict below is scoped to exactly those four facts.
 
 | | Arm A — D1 hybrid | Arm B — causal AR baseline |
@@ -138,21 +148,33 @@ handicaps D1 in one direction and flatters it in another:
 - *Limitation (for D1 at eval).* Nothing here credits D1's inference protocol
   (block-parallel decoding, prefix caches). That is a separate speed question.
 
-**Behavioural pairing.** A frozen behavioural suite would be the natural second
-leg, and this repository does not yet have one: it is the deliverable of the base
-feasibility thread (FAAF-4), not of this one. This protocol therefore commits to
-the likelihood leg only and states that pairing as **UNMEASURED**. The interface
-it will use when the suite lands is fixed now: a checkpoint path plus the suite's
-frozen prompt file and protocol id, scored by that suite's own criteria, reported
-beside BPB and never folded into the decision rule of §5.
+**Behavioural pairing.** The behavioural leg exists: the frozen base feasibility
+suite in [`docs/FEASIBILITY_SUITE.md`](FEASIBILITY_SUITE.md), cases and gates as
+data in [`feasibility/v1/`](../feasibility/v1/), protocol id
+`feasibility-eval-v1` (cases version `feasibility-v1`, extraction policy
+`feasibility-extract-v1`, scoring policy `feasibility-score-v1`, manifest
+fingerprint `1cfe72c84af2b7bff50fec89f109cf5dbc93573641eac64d34ad0ed369898ed7`,
+gates 9 coherence / 5 retention / 8 uncertainty). The packing and audit paths
+refuse any prepared corpus carrying a case from that directory, so a feasibility
+score is never graded on text the arms trained on.
+
+Each arm's checkpoint is scored by that suite's own criteria and reported **beside**
+BPB, and behaves the same way in the decision: it **never** enters or overrides
+§5's rule. The suite is greedy-decoded at 1024 context under `feasibility-eval-v1`;
+at this screen's 0.89M parameters and 128-token context those settings are outside
+what this fixture trains, so the pairing is reported as its own
+`feasibility-eval-v1` verdict and the scale mismatch is stated in the row rather
+than averaged away. No case is tuned against either arm, and no case text is
+changed by this thread — the manifest is immutable and a changed case file is a
+new version directory.
 
 ## 5. Decision rule, sample size, falsification
 
 **Fixed in advance.** These are the only outcomes this screen can return. Every
 verdict row names its conditions: **synthetic `smoke_only` fixture, 0.89M
-parameters, 60 steps, 3 seeds.**
+parameters, 30 steps, 3 seeds.**
 
-First a gate that has nothing to do with the comparison. 0.89M parameters and 60
+First a gate that has nothing to do with the comparison. 0.89M parameters and 30
 steps may not move either arm past low-order statistics, and a difference between
 two barely-moved arms measures their initialisations, not their architectures.
 
@@ -168,6 +190,7 @@ Only if both arms clear the floor do the comparison rows apply:
 
 | Outcome | Condition |
 |---|---|
+| `unmeasured` | either arm is not at least 0.10 bits/byte below the byte-unigram floor: "no learning at this budget", no architecture statement |
 | `screen-favours-D1` | mean paired Δ ≥ **+0.02 bits/byte**, every seed Δ > 0, and every within-run 95% bootstrap CI excludes 0 |
 | `screen-rejects-D1` | mean paired Δ ≤ **−0.02 bits/byte**, every seed Δ < 0, and every within-run 95% bootstrap CI excludes 0 |
 | `inconclusive` | anything else |
@@ -195,8 +218,9 @@ matched run. Only `screen-rejects-D1` carries decision weight, and only for the
 scale and fixture measured. By the shortlist's standing rule a comparison run is a
 Track B/C experiment and needs a reviewer pass before it executes.
 
-**Sample size (frozen):** 3 seeds `{17, 23, 29}`; 60 optimizer steps per arm per
-seed; micro-batch 8; context 128; 800 held-out sequences = 102,400 held-out
+**Sample size (frozen):** 3 seeds `{17, 23, 29}`; **30** optimizer steps per arm
+per seed (reduced from 60 by the budget clause below, before any three-seed
+result); micro-batch 8; context 128; 800 held-out sequences = 102,400 held-out
 tokens; 89,007 scored tokens (EOS-excluded, MEASURED) ≈ 362,000 scored bytes
 (DERIVED). Within-run uncertainty is a paired bootstrap over the 800 units
 (2,000 resamples, fixed seed); across seeds the spread is reported and the rule
@@ -212,6 +236,17 @@ the claim is *not* supported — though not falsified — whenever the effect is
 inside **360 s wall** on this device. If the first arm pair projects past that, the
 run is killed, `steps` is halved and the reduced budget is recorded as a new frozen
 revision before any rerun. No result from an over-budget run is reported.
+
+**Executed as written.** The first arm pair at 60 steps measured **188 s wall**
+(D1 train 96.66 s, AR train 23.86 s, remainder fixture load and evaluation), so the
+three-seed screen projected to about 564 s and the clause fired. `steps` is halved
+to **30**, and the 30-step budget is this revision's frozen sample size: 3 seeds ×
+30 steps × batch 8 × context 128 = **51,200 consumed tokens per arm per seed**
+(307,200 across the screen), 15,360 scored targets for D1 (DERIVED at the measured
+0.496 ratio). The 60-step run is retained in the record as an over-budget probe and
+contributes no verdict. The FLOP-matched secondary pair is **skipped at v1** for the
+same budget: at 30 steps it would roughly double the session, and it carries no
+decision rule. Its skip is reported, not silently dropped.
 
 ## 6. The fixture, and why it is not the corpus
 

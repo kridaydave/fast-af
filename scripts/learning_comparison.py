@@ -52,7 +52,7 @@ FROZEN = {
     'seq_len': 128,
     'block_size': 16,
     'batch_size': 8,
-    'steps': 60,
+    'steps': 30,
     'seed_list': (17, 23, 29),
     'warmup_ratio': 0.06,
     'lr': 3e-4,

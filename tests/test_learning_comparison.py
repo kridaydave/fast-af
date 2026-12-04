@@ -164,3 +164,28 @@ def test_report_states_token_accounting():
     assert dense['scored_per_processed'] == pytest.approx(0.2480, abs=5e-4)
     assert all(row['scored_per_consumed'] == pytest.approx(0.0157, abs=2e-4) for row in frontier)
     assert 'neither figure may stand in for the other' in logs['verdict']
+
+
+def _fake_run(arm, seed, bpb, units=32):
+    return {'arm': arm, 'seed': seed, 'match': 'consumed',
+            'consumed': 100, 'processed': 100, 'scored': 50,
+            'wall_seconds': 1.0,
+            'eval': {'bits_per_byte': bpb, 'unit_bits_per_byte': [bpb] * units,
+                     'scored_tokens': 50, 'scored_bytes': 200}}
+
+
+def test_floor_gate_returns_unmeasured_not_inconclusive():
+    from scripts.learning_comparison import summarize
+
+    floor = {'bits_per_byte': 4.50, 'scored_bytes': 200}
+    inside = [_fake_run('d1', 17, 4.45), _fake_run('ar', 17, 4.60)]
+    verdict = summarize(inside, (17,), floor)
+    assert verdict['decision'] == 'unmeasured'
+    assert verdict['learning_floor']['clears_floor'] == {'d1': False, 'ar': False}
+    assert 'no learning at this budget' in verdict['learning_floor']['meaning']
+
+    clears = [_fake_run('d1', 17, 1.90), _fake_run('ar', 17, 2.20)]
+    verdict = summarize(clears, (17,), floor)
+    assert verdict['decision'] == 'screen-rejects-D1'
+    assert verdict['learning_floor']['clears_floor'] == {'d1': True, 'ar': True}
+    assert verdict['certification'].startswith('none')
