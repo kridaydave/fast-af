@@ -56,9 +56,9 @@ The screen rejected micro 8 with OOM and micro 4 with a two-update peak of
 8,136,921,088 B. A one-update screen had falsely accepted micro 4 at
 13,196,867,584 B, so the screen now runs two updates. Phase seconds: hardware
 3.54, screens 7.34 / 46.27 / 49.65, resume 84.60, throughput 155.95. The final
-session was one T4 VM held about 28 minutes across three exec attempts
-(DERIVED from timestamps; the two earlier attempts fixed harness bugs and are
-not the record). Kaggle quota untouched; Colab usage is separate.
+session was one T4 VM held about 28 minutes across four exec attempts
+(DERIVED from timestamps; the three earlier attempts each fixed one harness bug
+and are not the record). Kaggle quota untouched; Colab usage is separate.
 
 Raw report: [kit/2026-12-04](kit/2026-12-04/), SHA-256 of
 `qualification.json` `0ac1b1bf9f0c279648ba13857d220c086e3b62490043f5879c8ba6a912a31eeb`.

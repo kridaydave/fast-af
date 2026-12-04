@@ -84,8 +84,8 @@ The screen OOMed at micro 8 and rejected micro 4 with a two-update peak of
 13,196,867,584 B, so the screen now runs two updates. Those phase seconds are
 in the raw report: hardware 3.54, micro 8 7.34 (OOM), micro 4 46.27, micro 2
 49.65, resume 84.60, throughput 155.95. The session was one T4 VM held about
-28 minutes across three exec attempts (DERIVED from timestamps); the two
-earlier attempts fixed harness bugs and are not the record. Kaggle quota was
+28 minutes across four exec attempts (DERIVED from timestamps); the three
+earlier attempts each fixed one harness bug and are not the record. Kaggle quota was
 not touched; Colab usage is separate.
 
 Raw report with hashes and per-phase logs:
