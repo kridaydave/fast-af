@@ -16,6 +16,7 @@ forward counts; it says nothing about CUDA, T4 throughput or model quality, and
 random weights are not a trained model's convergence behaviour.
 """
 import argparse
+from dataclasses import asdict
 import json
 import math
 from pathlib import Path
@@ -27,8 +28,9 @@ import torch
 
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from scripts.track_a_probes import (FIRST_TOKEN, VOCAB_SIZE, build_model, config_dict,
-                                    provenance, source_sha256, write_report)
+from scripts.d1_model import D1Config, D1LM
+from scripts.track_a_probes import (FIRST_TOKEN, VOCAB_SIZE, config_dict, provenance,
+                                    source_sha256, write_report)
 
 STEPS = 8
 PROMPTS = 8
@@ -39,6 +41,12 @@ MAX_TOKEN_MISMATCHES = 0
 MIN_FORWARD_REDUCTION = 0.15
 CONTEXT = PROMPT_TOKENS + GENERATED_TOKENS
 SEED = 0
+# This probe's own model: 8 layers, 4 attention layers, d_model 160. The bar counts
+# tokens and forwards, not parameters, so width does not touch it; the narrower
+# model is what lets 8,192 generated tokens fit a single-thread 15-minute budget.
+DECODE_CONFIG = D1Config(d_model=160, n_layers=8, attention_every=4, query_heads=5,
+                         kv_heads=1, head_dim=32, ffn_hidden=432, gdn_heads=2,
+                         gdn_key_dim=64, gdn_value_dim=128, conv_width=4, block_size=32)
 DISALLOWED = (0, 2, 3, 4)
 
 
@@ -96,6 +104,11 @@ def decode(forward, prompt: torch.Tensor, block_size: int, max_new_tokens: int,
             'rounds_skipped': rounds_skipped, 'skip_events': skips}
 
 
+def build_probe_model(seed: int, context: int) -> D1LM:
+    torch.manual_seed(seed)
+    return D1LM(VOCAB_SIZE, context, DECODE_CONFIG, 'torch').eval()
+
+
 def forward_reduction(reference_passes: int, variant_passes: int) -> float:
     return 1.0 - variant_passes / reference_passes
 
@@ -116,7 +129,7 @@ def probe() -> dict:
     frozen = source_sha256('probe_cached_mask_skip.py', 'track_a_probes.py')
     start = time.monotonic()
     torch.set_grad_enabled(False)
-    model = build_model(SEED, CONTEXT)
+    model = build_probe_model(SEED, CONTEXT)
     generator = torch.Generator().manual_seed(SEED + 1)
     prompts = torch.randint(FIRST_TOKEN, VOCAB_SIZE, (PROMPTS, PROMPT_TOKENS),
                             generator=generator)
@@ -155,7 +168,8 @@ def probe() -> dict:
                      'latency_reduction': 1.0 - variant_ms / reference_ms,
                      'median_ms_reference_per_prompt': round(reference_ms, 1),
                      'median_ms_variant_per_prompt': round(variant_ms, 1)},
-        'config': {**config_dict(CONTEXT), 'seed': SEED, 'batch': 1, 'steps': STEPS,
+        'config': {**config_dict(CONTEXT), 'model': {**asdict(DECODE_CONFIG), 'vocab_size': VOCAB_SIZE,
+                   'context': CONTEXT}, 'seed': SEED, 'batch': 1, 'steps': STEPS,
                    'prompts': PROMPTS, 'prompt_tokens': PROMPT_TOKENS,
                    'generated_tokens_per_prompt': GENERATED_TOKENS,
                    'weights': 'random initialization; no checkpoint',

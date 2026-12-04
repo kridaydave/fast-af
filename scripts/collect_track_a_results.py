@@ -16,14 +16,17 @@ from pathlib import Path
 import statistics
 import sys
 
+import torch
 import yaml
 
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from scripts.track_a_probes import source_sha256
+from scripts.track_a_probes import provenance, source_sha256
 
 PROBES = ('kv-eviction', 'cached-mask-skip')
 NOTES = [
+    'Both probes ran on CPU at the probe_git_commit below; this file was collected at '
+    'git_commit, whose only change is this record.', 
     'Both probes run a reduced-width 8-layer D1 hybrid with random weights on CPU FP32.',
     'These are parity/decode-equivalence results only: no CUDA, T4, throughput or '
     'model-quality claim, and random weights are not a trained-model result.',
@@ -40,12 +43,20 @@ def load(directory: Path, name: str) -> dict:
     return report
 
 
+_DECODE_KEYS = ('seed', 'batch', 'steps', 'prompts', 'prompt_tokens',
+                'generated_tokens_per_prompt', 'weights', 'decoder')
+
+
 def entry(name: str, report: dict) -> dict:
     """One results entry: metadata, the frozen bar, and the measured numbers verbatim."""
     config = report['config']
+    if 'model' in config:
+        # The decode probe records its own model under 'model'; report that model's
+        # dimensions, not the wider one the family shares.
+        config = {**config['model'], **{k: config[k] for k in _DECODE_KEYS if k in config}}
     row = {'id': report['id'], 'backend': 'custom', 'repo': None,
            'note': f"{name} probe; random weights, no checkpoint",
-           'weights': config['weights'], 'device': report['provenance']['device'],
+           'weights': config.get('weights'), 'device': report['provenance']['device'],
            'dtype': report['provenance']['dtype'],
            'config': config, 'probe': {'status': report['status'],
                                        'frozen_bar': report['frozen_bar'],
@@ -56,7 +67,7 @@ def entry(name: str, report: dict) -> dict:
     if name == 'cached-mask-skip':
         rows = report['per_prompt']
         variant = [row['variant_ms'] for row in rows]
-        ridge = [row['reference_ms'] for row in rows]
+        baseline = [row['reference_ms'] for row in rows]
         row['speed'] = {
             'policy': 'cached-mask skip (exact round-skip)',
             'median_tps': round(1000.0 * report['config']['generated_tokens_per_prompt']
@@ -71,8 +82,8 @@ def entry(name: str, report: dict) -> dict:
         row['probe']['reference'] = {
             'policy': 'D1LM.generate reference decoder',
             'median_tps': round(1000.0 * report['config']['generated_tokens_per_prompt']
-                                / statistics.median(ridge), 3),
-            'median_ms_per_prompt': round(statistics.median(ridge), 1),
+                                / statistics.median(baseline), 3),
+            'median_ms_per_prompt': round(statistics.median(baseline), 1),
             'passes': report['measured']['reference_passes']}
     if name == 'kv-eviction':
         row['speed'] = None  # parity probe: no timed decode, so no TPS row
@@ -84,7 +95,8 @@ def collect(directory: Path) -> dict:
     rows = [entry(name, reports[name]) for name in PROBES]
     return {
         'elapsed_seconds': round(sum(r['elapsed_seconds'] for r in reports.values()), 1),
-        'provenance': {'git_commit': reports['kv-eviction']['provenance']['git_commit'],
+        'provenance': {'git_commit': provenance(torch.device('cpu'))['git_commit'],
+                       'probe_git_commit': reports['kv-eviction']['provenance']['git_commit'],
                        'torch': reports['kv-eviction']['provenance']['torch'],
                        'python': reports['kv-eviction']['provenance']['python'],
                        'gpu': None, 'cuda_version': None,

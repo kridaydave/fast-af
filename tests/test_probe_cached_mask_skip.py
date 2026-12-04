@@ -84,7 +84,7 @@ def test_probe_report_applies_the_frozen_bar(monkeypatch, tiny):
         torch.manual_seed(0)
         return D1LM(32000, 32, tiny).eval()
 
-    monkeypatch.setattr(probe_cached_mask_skip, 'build_model', build)
+    monkeypatch.setattr(probe_cached_mask_skip, 'build_probe_model', build)
     monkeypatch.setattr(probe_cached_mask_skip, 'PROMPT_TOKENS', 4)
     monkeypatch.setattr(probe_cached_mask_skip, 'GENERATED_TOKENS', 8)
     monkeypatch.setattr(probe_cached_mask_skip, 'TOKENS_COMPARED', 16)

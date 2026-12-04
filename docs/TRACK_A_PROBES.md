@@ -11,10 +11,16 @@ Nothing here is a CUDA, T4, throughput or model-quality result. Both probes run 
 random-weight reduced-width D1 hybrid on CPU FP32, so they measure properties of
 the model and decode code, not of a trained model.
 
+Measured at `8ffdfa8`; this record is rebased onto `84081bc` (P1 controls and the
+feasibility suite merged), which changes no probe source and no number here.
+
 | # | Probe | Frozen FAIL bar | Verdict | Status |
 |---|---|---|---|---|
 | 3 | Attention KV eviction, 128-token window + 4 sinks | top-1 parity < 90% on random weights | **PASS** | MEASURED on CPU |
-| 1 | Cached-mask skip, bit-identical variant, 8,192 tokens | any token mismatch, or < 15% fewer forwards | — | **UNMEASURED** |
+| 1 | Cached-mask skip, bit-identical variant, 8,192 tokens | any token mismatch, or < 15% fewer forwards | **FAIL** | MEASURED on CPU |
+
+Probe #1 fails on the losslessness half, not the saving half: it cut 34.4% of
+forward passes and still changed 4,174 of 8,192 tokens.
 
 ## Probe #3: attention KV eviction (MEASURED, PASS)
 
@@ -53,32 +59,39 @@ long-range behaviour to lose, so this probe cannot show that the hypothesis
 ("GDN carries long-range state") holds for a trained model. That is the real
 question and it needs the D1 checkpoint that does not exist yet.
 
-## Probe #1: cached-mask skip (UNMEASURED)
+## Probe #1: cached-mask skip (MEASURED, FAIL)
 
 The exact variant skips the remaining denoise rounds of a block when the model's
 predicted tokens at every still-pending position are bit-identical to the
 previous round's predictions, and commits those cached predictions. The reference
 decoder is `D1LM.generate`'s fixed-length greedy confidence decode, reproduced in
-`scripts/probe_cached_mask_skip.py` so a test can pin it against the model and a
-stub can drive the skip rule.
+`scripts/probe_cached_mask_skip.py`; a test pins it bit-exact against the model.
 
-The 8 prompts × 1,024 tokens run was started on this device and **killed** on the
-Captain's instruction to stop CPU work on the person's machine; no cached-mask
-numbers exist and none are written here. `results_track_a.yaml` therefore carries
-probe #3 only, and the collector refuses to emit a row for a probe with no JSON.
+| Quantity | Value | Label |
+|---|---|---|
+| Config | 8 layers, 4 attention layers, d_model 160, 5 query heads, 1 KV head, head_dim 32, ffn 432, block 32, vocab 32,000, context 1,152, batch 1, 8 prompts × 128 prompt tokens + 1,024 generated tokens, steps 8, CPU FP32, one torch thread, seed 0 | MEASURED |
+| Weights | random initialization; no checkpoint exists | MEASURED (as a scope fact) |
+| Tokens compared | 8,192 | MEASURED |
+| **Token mismatches** | **4,174** (51.0%) | MEASURED |
+| Forward passes, reference → variant | 2,336 → 1,532 (**34.4% fewer**) | MEASURED |
+| Skip events / rounds skipped | 222 / 804 | MEASURED |
+| Median latency per 1,024-token prompt, reference → variant | 32,366.7 ms → 20,242.2 ms (37.5% less) | MEASURED on CPU, one thread |
+| Wall time / resident set | 517.92 s / 68–304 MB across two samples | MEASURED |
+| Verdict | **FAIL** — the frozen bar allows zero mismatches | MEASURED |
 
-To run it (one process, one torch thread):
+The rule fires and it is cheap: a third of the forward passes disappear and the
+wall clock drops by more than a third. It is also not lossless. Repeated
+predictions across two rounds are not evidence of convergence: the reference
+decoder's later rounds see more committed context and revise the still-pending
+positions, so committing early changes about half the tokens. The design called
+this the "exact" variant on the assumption that bit-identical predictions mean a
+fixed point; over 8,192 tokens they do not.
 
-```bash
-OMP_NUM_THREADS=1 .venv/bin/python -m scripts.probe_cached_mask_skip \
-  --out .verify/track-a/cached-mask-skip.json
-.venv/bin/python -m scripts.collect_track_a_results
-```
-
-What is already pinned by tests, without the run: the reference decoder equals
-`D1LM.generate` bit-for-bit on a tiny model, the skip rule never changes tokens
-when it does not fire, it fires and cuts at least 15% of forwards when it does,
-and the verdict needs both zero mismatches and the forward cut.
+That is a finished result, not a probe to tune: the bar stays at zero mismatches
+and the variant is not shippable as a free speedup. A 51.0% mismatch rate is far
+too large to be a boundary effect, and it is measured on random weights, so the
+number belongs to this instrument — it needs re-measuring on a trained
+checkpoint before anyone claims what it is there.
 
 ## Environment
 
