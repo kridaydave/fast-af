@@ -86,7 +86,7 @@ def kill_process_tree(pid):
             pass
 
 
-def interruption_worker(path):
+def interruption_worker(path, kill_after=4):
     """Pause rank zero at the logged update until the controller kills the job.
 
     A stdout reader alone can lag behind GPU work. The rank-zero pause also
@@ -102,30 +102,43 @@ def interruption_worker(path):
         'def train(cfg, resume=None, log=print):\n'
         '    def observed(line):\n'
         '        print(line, flush=True)\n'
-        '        if isinstance(line, str) and line.startswith("{") and json.loads(line).get("step") == 4:\n'
+        f'        if isinstance(line, str) and line.startswith("{{") and json.loads(line).get("step") == {kill_after}:\n'
         '            while True: time.sleep(1)\n'
         '    return original_train(cfg, resume=resume, log=observed)\n'
         'trainer.train = train\n'
         'trainer.main()\n')
 
 
-def resume_check(root, backend, supervision='frontier'):
+def resume_check(root, backend, supervision='frontier', micro=2, grad_accum=1,
+                 steps=6, kill_after=4, checkpoint_every=3, bundle=None):
+    """Kill the real worker tree, restart, and require exact continuation.
+
+    The defaults are the frozen single-T4 dense resume check. A two-T4
+    qualification passes the micro-batch selected from measured peak
+    allocation, keeping global batch 64 through `grad_accum`.
+    """
     root = Path(root)
+    if steps < 2 or not checkpoint_every < kill_after < steps or steps % checkpoint_every:
+        raise ValueError('resume needs steps > kill_after > checkpoint_every, aligned checkpoints')
     script = Path(__file__).with_name('train_diffusion.py')
+    bundle = Path(bundle) if bundle is not None else root / 'src/probe-bundle'
     base = [sys.executable, '-m', 'torch.distributed.run', '--standalone', '--nproc-per-node=2',
-            str(script), '--bundle', str(root / 'src/probe-bundle'), '--profile', 'd1',
+            str(script), '--bundle', str(bundle), '--profile', 'd1',
             '--gdn-backend', backend, '--device', 'cuda', '--amp', '--amp-init-scale', '8',
-            '--world-size', '2', '--batch-size', '2', '--grad-accum', '1', '--steps', '6',
-            '--warmup', '2', '--lr', '0.0001', '--seed', '1001', '--checkpoint-every', '3',
-            '--eval-every', '3', '--eval-batches', '1', '--fused-optimizer']
+            '--world-size', '2', '--batch-size', str(micro), '--grad-accum', str(grad_accum),
+            '--steps', str(steps), '--warmup', '2', '--lr', '0.0001', '--seed', '1001',
+            '--checkpoint-every', str(checkpoint_every), '--eval-every', str(checkpoint_every),
+            '--eval-batches', '1', '--fused-optimizer']
     if supervision != 'frontier':
         base += ['--d1-supervision', supervision]
     worker = root / 'interrupt_worker.py'
-    interruption_worker(worker)
+    interruption_worker(worker, kill_after)
     reports = []
+    resume_path = root/'interrupted'/f'checkpoint-{checkpoint_every:06d}.pt'
+    final_name = f'checkpoint-{steps:06d}.pt'
     started = time.monotonic()
     for name, resume, kill in [('full', None, False), ('interrupted', None, True),
-                               ('restarted', root/'interrupted/checkpoint-000003.pt', False)]:
+                               ('restarted', resume_path, False)]:
         argv = base + ['--out', str(root/name)]
         if kill:
             argv[argv.index(str(script))] = str(worker)
@@ -138,7 +151,7 @@ def resume_check(root, backend, supervision='frontier'):
             assert p.stdout is not None
             for line in p.stdout:
                 lines.append(line)
-                if kill and line.startswith('{') and json.loads(line).get('step') == 4:
+                if kill and line.startswith('{') and json.loads(line).get('step') == kill_after:
                     kill_process_tree(p.pid)
                     break
             rest, _ = p.communicate(timeout=30)
@@ -150,23 +163,26 @@ def resume_check(root, backend, supervision='frontier'):
             (root/f'{name}.log').write_text(''.join(lines))
         assert p.returncode == (-9 if kill else 0), (name, p.returncode, ''.join(lines)[-3000:])
         rows = training_rows(lines)
-        assert [row['step'] for row in rows] == (list(range(1, 5)) if kill
-                                                 else list(range(4, 7)) if resume else list(range(1, 7)))
+        expected = (list(range(1, kill_after + 1)) if kill
+                    else list(range(kill_after, steps + 1)) if resume
+                    else list(range(1, steps + 1)))
+        assert [row['step'] for row in rows] == expected, (name, [row['step'] for row in rows], expected)
         if kill:
-            assert not (root / name / 'checkpoint-000006.pt').exists(), 'job finished before interruption'
+            assert not (root / name / final_name).exists(), 'job finished before interruption'
         assert all(not row['optimizer_step_skipped'] for row in rows)
         reports.append(rows)
-    left = load_checkpoint(root/'full/checkpoint-000006.pt')
-    right = load_checkpoint(root/'restarted/checkpoint-000006.pt')
+    left = load_checkpoint(root/'full'/final_name)
+    right = load_checkpoint(root/'restarted'/final_name)
     for key in ('step','tokens_seen','tokens_processed','tokens_scored','scaler','scheduler','loader'):
         assert left[key] == right[key], key
-    assert left['scheduler']['last_epoch'] == 6
+    assert left['scheduler']['last_epoch'] == steps
     assert torch.equal(left['corruption_rng'], right['corruption_rng'])
     for a, b in zip(left['distributed']['ranks'], right['distributed']['ranks']):
         assert all(torch.equal(a[k], b[k]) for k in ('cpu', 'cuda'))
+    restarted_steps = steps - kill_after
     loss_error = max(abs(a['masked_ce'] - b['masked_ce'])
-                     for a, b in zip(reports[0][3:], reports[2]))
-    assert len(reports[2]) == 3 and loss_error < 0.003
+                     for a, b in zip(reports[0][kill_after:], reports[2]))
+    assert len(reports[2]) == restarted_steps and loss_error < 0.003
     weights = {name: comparison(x, right['model'][name], 0.003, 1e-5, name)
                for name, x in left['model'].items()}
     optimizer_max = 0.0
@@ -175,12 +191,29 @@ def resume_check(root, backend, supervision='frontier'):
             metric = comparison(value, right['optimizer']['state'][index][key], 0.003, 1e-5,
                                 f'optimizer {index} {key}')
             optimizer_max = max(optimizer_max, metric['max_abs'])
-    result = {'status': 'PASS', 'backend': backend, 'supervision': supervision, 'world_size': 2, 'params': sum(v.numel() for v in left['model'].values()),
-              'steps': 6, 'kill_after': 4, 'resume_from': 3, 'successful_updates': 6,
+    result = {'status': 'PASS', 'backend': backend, 'supervision': supervision, 'world_size': 2,
+              'params': sum(v.numel() for v in left['model'].values()),
+              'steps': steps, 'kill_after': kill_after, 'resume_from': checkpoint_every,
+              'micro_batch': micro, 'grad_accum': grad_accum,
+              'successful_updates': steps,
+              'update_sequences': {'full': list(range(1, steps + 1)),
+                                   'interrupted': list(range(1, kill_after + 1)),
+                                   'restarted': list(range(kill_after + 1, steps + 1))},
+              'interrupted_final_checkpoint': f'checkpoint-{checkpoint_every:06d}.pt',
+              'interrupted_completed_checkpoint_absent': final_name,
+              'resumed_step': int(left['step']), 'tokens_seen': int(left['tokens_seen']),
+              'tokens_processed': int(left['tokens_processed']),
+              'tokens_scored': int(left['tokens_scored']),
+              'optimizer_steps': int(left['scheduler']['last_epoch']),
+              'loader_equal': left['loader'] == right['loader'],
+              'scheduler_equal': left['scheduler'] == right['scheduler'],
+              'scaler_equal': left['scaler'] == right['scaler'],
+              'corruption_rng_equal': torch.equal(left['corruption_rng'], right['corruption_rng']),
+              'cpu_cuda_rng_equal': True,
               'loader_scheduler_scaler_rng_equal': True, 'sampled_eval_on_rank0': True,
               'loss_max_abs_error': loss_error, 'weight_metrics': weights,
               'optimizer_max_abs_error': optimizer_max, 'wall_seconds': time.monotonic()-started,
-              'checkpoint_sha256': {name: hashlib.sha256((root/name/'checkpoint-000006.pt').read_bytes()).hexdigest()
+              'checkpoint_sha256': {name: hashlib.sha256((root/name/final_name).read_bytes()).hexdigest()
                                     for name in ('full','restarted')}}
     del left, right
     gc.collect()
@@ -193,12 +226,21 @@ def main():
     p.add_argument('--root', type=Path, required=True)
     p.add_argument('--backend', choices=('chunk', 'chunk-tc'), default='chunk')
     p.add_argument('--supervision', choices=('frontier', 'all-blocks'), default='frontier')
+    p.add_argument('--micro', type=int, default=2,
+                   help='global micro-batch; default is the frozen single-T4 check')
+    p.add_argument('--grad-accum', type=int, default=1)
+    p.add_argument('--steps', type=int, default=6)
+    p.add_argument('--kill-after', type=int, default=4)
+    p.add_argument('--checkpoint-every', type=int, default=3)
+    p.add_argument('--bundle', type=Path, help='defaults to ROOT/src/probe-bundle')
     p.add_argument('--out', type=Path, required=True)
     a = p.parse_args()
     if a.phase == 'gradients':
         gradient_check(a.out, a.backend, a.supervision)
     else:
-        a.out.write_text(json.dumps(resume_check(a.root, a.backend, a.supervision), indent=2) + '\n')
+        a.out.write_text(json.dumps(resume_check(
+            a.root, a.backend, a.supervision, a.micro, a.grad_accum, a.steps,
+            a.kill_after, a.checkpoint_every, a.bundle), indent=2) + '\n')
 
 
 if __name__ == '__main__':
