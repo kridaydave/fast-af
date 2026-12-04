@@ -170,3 +170,22 @@ def test_rng_state_comparison_handles_cuda_device_lists():
     assert rng_state_equal(left, right)
     assert not rng_state_equal(left, [torch.tensor([1]), torch.tensor([9])])
     assert not rng_state_equal(left, [torch.tensor([1])])
+
+
+def test_short_session_gate_uses_wall_pooling_and_reports_both_rates():
+    windows = [{'seconds': seconds, 'consumed': 131072, 'processed': 262144,
+                'scored': 65557, 'skipped': 0, 'peak_allocated_per_rank': 1,
+                'peak_reserved_per_rank': 2}
+               for seconds in (42.17, 42.72, 42.64)]
+    summary = summarize_windows(windows, wall_seconds=149.93, warmup_seconds=21.0)
+    assert summary['pooling'] == 'wall_seconds' and summary['duration'] == 'short'
+    assert abs(summary['processed_tokens_per_second'] - 786432 / 149.93) < 1e-6
+    assert abs(summary['steady_windows']['processed_tokens_per_second']
+               - 786432 / 127.53) < 1e-6
+    assert summary['band'] == 'BELOW_STOP_THRESHOLD'
+    assert summary['bands'] == {'steady_windows': 'ABOVE_STOP_BELOW_GREEN_BAND',
+                                'wall': 'BELOW_STOP_THRESHOLD'}
+    assert abs(summary['untimed_seconds'] - (149.93 - 127.53)) < 1e-6
+    long = summarize_windows(windows, wall_seconds=3600.0)
+    assert long['pooling'] == 'timed_windows' and long['duration'] == 'long'
+    assert long['band'] == 'ABOVE_STOP_BELOW_GREEN_BAND'

@@ -49,6 +49,8 @@ GLOBAL_BATCH = 64
 STOP_PROCESSED_TOKENS_PER_SECOND = 6000.0
 GREEN_BAND_PROCESSED_TOKENS_PER_SECOND = 13000.0
 MEMORY_MARGIN = 0.85
+LONG_SESSION_SECONDS = 1800.0
+GATE_RULE = ('aggregate over wall_seconds below 1800 s; at or above 1800 s the steady-window mean is the gate and its untimed overhead is stated')
 JOB_CAP_SECONDS = 1100.0
 PHASE_CAPS = {'hardware': 60, 'screen': 100, 'resume': 480, 'throughput': 300}
 RESUME_STEPS, RESUME_WARMUP, RESUME_KILL_AFTER, RESUME_CHECKPOINT_EVERY = 6, 2, 4, 3
@@ -188,25 +190,50 @@ def assert_continuity(report):
         raise ValueError(f"resume continuity failed: {report['failed']}")
 
 
-def summarize_windows(windows):
-    """Aggregate throughput by summed counts over summed wall seconds."""
+def band_for(processed_tokens_per_second):
+    if processed_tokens_per_second >= GREEN_BAND_PROCESSED_TOKENS_PER_SECOND:
+        return 'GREEN_BAND'
+    if processed_tokens_per_second >= STOP_PROCESSED_TOKENS_PER_SECOND:
+        return 'ABOVE_STOP_BELOW_GREEN_BAND'
+    return 'BELOW_STOP_THRESHOLD'
+
+
+def summarize_windows(windows, wall_seconds=None, warmup_seconds=None):
+    """Report both poolings and gate on the protocol's frozen choice.
+
+    The gate is the aggregate over `wall_seconds` for sessions under 1,800 s,
+    because a short screen is mostly untimed overhead and the threshold is a
+    session property. At or above 1,800 s the steady-window mean is the gate.
+    Both rates are always reported, each labelled, because they can disagree.
+    """
     totals = {key: sum(window[key] for window in windows)
               for key in ('consumed', 'processed', 'scored', 'skipped')}
-    seconds = sum(window['seconds'] for window in windows)
-    rates = {f'{key}_tokens_per_second': totals[key] / seconds
-             for key in ('consumed', 'processed', 'scored')}
-    peak = max(window['peak_allocated_per_rank'] for window in windows)
-    if rates['processed_tokens_per_second'] >= GREEN_BAND_PROCESSED_TOKENS_PER_SECOND:
-        band = 'GREEN_BAND'
-    elif rates['processed_tokens_per_second'] >= STOP_PROCESSED_TOKENS_PER_SECOND:
-        band = 'ABOVE_STOP_BELOW_GREEN_BAND'
-    else:
-        band = 'BELOW_STOP_THRESHOLD'
-    return {'seconds': seconds, **totals, **rates, 'band': band,
+    timed = sum(window['seconds'] for window in windows)
+    steady = {f'{key}_tokens_per_second': totals[key] / timed
+              for key in ('consumed', 'processed', 'scored')}
+    wall = ({f'{key}_tokens_per_second': totals[key] / wall_seconds
+             for key in ('consumed', 'processed', 'scored')} if wall_seconds else None)
+    duration = ('short' if wall_seconds is None or wall_seconds < LONG_SESSION_SECONDS
+                else 'long')
+    gate = steady if duration == 'long' or wall is None else wall
+    pooling = 'timed_windows' if duration == 'long' or wall is None else 'wall_seconds'
+    rates = {'processed_tokens_per_second': gate['processed_tokens_per_second'],
+             'consumed_tokens_per_second': gate['consumed_tokens_per_second'],
+             'scored_tokens_per_second': gate['scored_tokens_per_second']}
+    return {'pooling': pooling, 'duration': duration, 'gate_rule': GATE_RULE,
+            'seconds': timed, 'timed_seconds': timed,
+            'wall_seconds': wall_seconds, 'warmup_seconds': warmup_seconds,
+            'untimed_seconds': (wall_seconds - timed if wall_seconds is not None else None),
+            **totals, **rates,
+            'band': band_for(gate['processed_tokens_per_second']),
+            'bands': {'steady_windows': band_for(steady['processed_tokens_per_second']),
+                      'wall': (band_for(wall['processed_tokens_per_second'])
+                               if wall else None)},
+            'steady_windows': steady, 'wall': wall,
             'processed_tokens_per_second_thresholds': {
                 'stop': STOP_PROCESSED_TOKENS_PER_SECOND,
                 'green_band': GREEN_BAND_PROCESSED_TOKENS_PER_SECOND},
-            'peak_allocated_bytes': peak,
+            'peak_allocated_bytes': max(window['peak_allocated_per_rank'] for window in windows),
             'peak_reserved_bytes': max(window['peak_reserved_per_rank'] for window in windows),
             'windows': len(windows)}
 
@@ -580,7 +607,9 @@ def run(bundle, out, world_size=1, backend=None, job_cap=JOB_CAP_SECONDS,
             '--wall-cap', str(PHASE_CAPS['throughput'] - 30), world_size=world_size),
             PHASE_CAPS['throughput'], started, job_cap=job_cap)
         benchmark = json.loads((out/'throughput.json').read_text())
-        throughput = summarize_windows(benchmark['windows'])
+        throughput = summarize_windows(benchmark['windows'],
+                                       benchmark.get('wall_seconds'),
+                                       benchmark.get('warmup_seconds'))
         throughput['updates_per_window'] = 2
         throughput['peak_margin_ok'] = (throughput['peak_allocated_bytes']
                                         < MEMORY_MARGIN * total_memory)
@@ -592,6 +621,7 @@ def run(bundle, out, world_size=1, backend=None, job_cap=JOB_CAP_SECONDS,
         result['verdict'] = {
             'status': result['status'],
             'processed_tokens_per_second': throughput['processed_tokens_per_second'],
+            'pooling': throughput['pooling'], 'bands': throughput['bands'],
             'band': throughput['band'],
             'resume_exact': resume['status'] == 'PASS',
             'note': ('short bounded screen, not production P0; quality, long-run AMP '
@@ -600,8 +630,18 @@ def run(bundle, out, world_size=1, backend=None, job_cap=JOB_CAP_SECONDS,
             'selected_micro_batch': micro, 'grad_accum': grad_accum,
             'processed_input_tokens_per_second':
                 throughput['processed_tokens_per_second'],
+            'processed_input_tokens_per_second_pooling': throughput['pooling'],
+            'processed_input_tokens_per_second_steady_windows':
+                throughput['steady_windows']['processed_tokens_per_second'],
+            'processed_input_tokens_per_second_wall':
+                (throughput['wall']['processed_tokens_per_second']
+                 if throughput['wall'] else None),
             'consumed_corpus_tokens_per_second': throughput['consumed_tokens_per_second'],
             'scored_targets_per_second': throughput['scored_tokens_per_second'],
+            'bands': throughput['bands'], 'gate_rule': GATE_RULE,
+            'warmup_seconds': throughput['warmup_seconds'],
+            'timed_seconds': throughput['timed_seconds'],
+            'untimed_seconds': throughput['untimed_seconds'],
             'peak_allocated_bytes_per_device': throughput['peak_allocated_bytes'],
             'peak_reserved_bytes_per_device': throughput['peak_reserved_bytes'],
             'resume_exact': resume['status'] == 'PASS',

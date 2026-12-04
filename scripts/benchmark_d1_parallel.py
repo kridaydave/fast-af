@@ -113,7 +113,10 @@ def measure(d, bundle, output, micro, backend, fused, mode, warmup, window_updat
         loss = d.loss_sum(loss_sum) / scored
         return {'consumed': consumed, 'processed': processed, 'scored': scored,
                 'skipped': int(skipped), 'masked_ce': loss, 'grad_norm': norm}
+    warm_begin = time.monotonic()
     warm = [update() for _ in range(warmup)]
+    torch.cuda.synchronize(device)
+    warmup_seconds = time.monotonic() - warm_begin
     result['warmup'] = warm
     for window in range(windows):
         d.barrier(); torch.cuda.synchronize(device); torch.cuda.reset_peak_memory_stats(device)
@@ -137,7 +140,14 @@ def measure(d, bundle, output, micro, backend, fused, mode, warmup, window_updat
             print(json.dumps(window_row), flush=True)
     if any(w['skipped'] for w in result['windows']):
         raise AssertionError('timed AMP skips; throughput is not qualified')
-    result.update(status='PASS', wall_seconds=time.monotonic() - started, final_scale=scaler.get_scale())
+    timed_seconds = sum(window['seconds'] for window in result['windows'])
+    wall_seconds = time.monotonic() - started
+    result.update(status='PASS', wall_seconds=wall_seconds,
+                  warmup_seconds=warmup_seconds,
+                  timing_accounting={'warmup_seconds': warmup_seconds,
+                                     'timed_seconds': timed_seconds,
+                                     'untimed_seconds': wall_seconds - warmup_seconds - timed_seconds},
+                  final_scale=scaler.get_scale())
     if d.rank == 0:
         Path(output).write_text(json.dumps(result, indent=2) + '\n')
     return result
