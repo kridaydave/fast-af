@@ -64,17 +64,27 @@ LMs (known artifact)."* The card also states the checkpoint's own default:
 token budget), not instruction tuned.
 
 Two things checked while verifying claim 3 that change how the fix should be
-read. First, the stock `_add_gumbel_noise` in `modeling_smoldlm.py` (revision
+read, and the second one is the sentence to carry forward.
+
+First, the stock `_add_gumbel_noise` in `modeling_smoldlm.py` (revision
 `64f1177`) is a correct temperature sampler, not a lookalike: it computes
 `argmax(exp(logits) / (-log U)**τ)`, which is the min-Gumbel form of
 `argmax(logits/τ - log(-log U))`, i.e. categorical sampling from
 `softmax(logits/τ)`. The repo's `CustomBackend._gumbel` mirrors it exactly, so
-adding temperature exercises the author's sampler rather than a new one.
-Second, the sample is not made degenerate by the *fp16 softmax* alone: the
-loop already scores in fp32 (`backends.py:419`), which the fix-plan's defect
-table assumed might not be the case at the time it was written. The sampler
-was not broken; the settings were frozen at the one value the author warns
-against.
+adding temperature exercises the author's sampler rather than a new one. The
+loop also already scores in fp32 (`backends.py:419`), which the fix-plan's
+defect table assumed might not be the case when it was written.
+
+**So the recorded soup is a policy artifact, not a numerics artifact.** There
+is no sampler bug to find: the arithmetic is right, the fp32 guard is in place,
+and the τ>0 path exists in the same file, unexercised. The defect is that every
+recorded row is frozen at `temperature: 0.0` with the confidence commit rule —
+the one configuration the model's own card says collapses — and nobody
+measured a second setting. Anyone reading the soup who goes hunting for a
+numerics fault is looking in the wrong place. Whether the card's settings
+actually produce text at our scale is the one thing this document does **not**
+claim: it is what §5's audit measures, and it is UNMEASURED until that session
+runs.
 
 ## 2. The frozen policies
 
