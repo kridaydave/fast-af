@@ -13,7 +13,8 @@
     "scripts/kaggle_t4_probe.py",
     "scripts/package_kaggle_probe.py",
     "scripts/train_diffusion.py",
-    "scripts/validate_d1.py"
+    "scripts/validate_d1.py",
+    "scripts/run_controls.py"
   ],
   "typeCheckingMode": "basic"
 }

@@ -16,6 +16,13 @@ and validation logs use `val_masked_ce` rather than `val_loss`.
 ## Usage
 
 ```bash
+# CPU-only bootstrap on a device with no GPU and no torch installed
+uv venv --python 3.13 .venv
+uv pip install --python .venv/bin/python -r requirements-data.txt
+uv pip install --python .venv/bin/python --index-url https://download.pytorch.org/whl/cpu torch
+uv pip install --python .venv/bin/python pytest safetensors   # safetensors: the SmolLM2 harness
+.venv/bin/python -m pytest -q                                 # the whole suite
+
 # Tiny synthetic fixture used by the tests (no network, a few seconds)
 python -m pytest tests/test_train_diffusion.py -q
 
@@ -34,8 +41,34 @@ python scripts/train_diffusion.py --bundle ... --out /tmp/train-run \
 python scripts/train_diffusion.py --bundle ... --out /tmp/train-run \
   --device cuda --amp --grad-accum 8 --batch-size 8
 
-# P1 guard: exits 2; GPU validation and measured P0 are still pending
+# P1 guard: exits 2 and names every prerequisite still missing
 python scripts/train_diffusion.py --bundle ... --out /tmp/train-run --p1
+
+# P1 with the operational controls configured; a CPU host still refuses
+python scripts/train_diffusion.py --bundle ... --out /tmp/train-run --p1 \
+  --profile d1 --device cuda --amp --eval-full --verify-hashes \
+  --batch-size 8 --grad-accum 8 \
+  --retention-keep-last 3 --retention-keep-best 1 --retention-keep-every 1525 \
+  --export-dir /kaggle/working/ckpt --quota-snapshot quota.json \
+  --quota-ledger ledger.json --session-chunk-hours 2.5 \
+  --max-session-minutes 135
+
+# A Colab usage line without a GPU: its own provider, unit and window, charged
+# into its own ledger and never against the Kaggle allowance
+cat > quota-colab.json <<'JSON'
+{"schema": "provider-quota/v1", "provider": "colab",
+ "unit": "Colab session wall-clock hours", "allowed_hours": 4.0, "used_hours": 0.5,
+ "next_reset_utc": "2026-12-05T00:00:00+00:00"}
+JSON
+python scripts/train_diffusion.py --bundle ... --out /tmp/colab-run \
+  --quota-snapshot quota-colab.json --quota-ledger colab-ledger.json \
+  --session-chunk-hours 3.5 --max-session-minutes 200 --session-cap-minutes 240
+
+# A session budget that stops at a checkpoint boundary: exit code 3, then resume
+python scripts/train_diffusion.py --bundle ... --out /tmp/train-run \
+  --device cuda --amp --grad-accum 8 --batch-size 8 --steps 1525 \
+  --checkpoint-every 250 --eval-every 250 --eval-full --verify-hashes \
+  --max-session-minutes 135 --resume /tmp/train-run/checkpoint-000250.pt
 
 # Resume from an exact checkpoint; the config hash must match
 python scripts/train_diffusion.py --bundle ... --out /tmp/train-run \
@@ -123,9 +156,12 @@ Implemented against the draft:
   the corpus hashes, loader cursor, and exact token/step consistency. Library
   versions and git commit are recorded, not compatibility-checked on resume.
 - `--p1` is a hard guard. It refuses to run without `profile=d1`, `device=cuda`,
-  `amp=true`, `eval_full=true`, `verify_hashes=true`, and a 64-sequence global
-  batch. `profile=d1` now constructs the real hybrid. P1 stays blocked pending
-  actual GPU checks and a measured P0 probe.
+  `amp=true`, `eval_full=true`, `verify_hashes=true`, a 64-sequence global batch,
+  and the four operational controls below configured. `profile=d1` now
+  constructs the real hybrid. `p1_missing(cfg)` returns the exact list a refusal
+  prints, so the guard names what it lacks instead of one blanket sentence. P1
+  stays blocked pending the frozen evaluation protocol, actual GPU checks and a
+  measured P0 probe.
 
 Remaining gaps, explicitly not claimed as D1-ready:
 
@@ -181,6 +217,71 @@ of at least two steps reach 10% of peak on the final update. A one-step run uses
 peak LR. Shard tails may produce partial global batches: `batch_size * grad_accum` is a maximum, so budget using actual
 token counts. The production bundle supports full micro-batches of 4 or 8;
 its 5,480-row tail produces a partial batch at micro-batch 16.
+
+## Operational controls (P1 prerequisites)
+
+`scripts/run_controls.py` implements the three operational prerequisites the
+guard names; `scripts/train_diffusion.py` wires them behind flags that all
+default off. A run that configures none of them is still refused, and
+`--p1` lists each missing one by name. All of this is CPU-testable: no flag
+below changes the model, the objective, the batch, the corpus or the tokenizer,
+and none of them enters the config hash, so a checkpoint resumes under a
+different session budget or sink.
+
+| Flag | What it establishes | Failure mode |
+| --- | --- | --- |
+| `--retention-keep-last N` | keep the N newest checkpoints in `--out` | `N < 1` (or absent) leaves retention off and `--p1` refuses |
+| `--retention-keep-best N` | also keep the N lowest `val_masked_ce` (default 1) | a retention knob without `--retention-keep-last` is refused |
+| `--retention-keep-every K` | also keep every checkpoint whose step is a multiple of K | steps that are not multiples are never kept |
+| `--export-dir DIR` | directory sink; copies each kept checkpoint and re-hashes the copy | manifest defaults to `DIR/manifest.json`; `--p1` refuses without a sink |
+| `--export-command CMD` | command sink; `{path}`, `{sha256}`, `{name}`, `{step}` substituted, exit 0 required | a command without `{path}`, or both sinks at once, is refused before training |
+| `--export-manifest PATH` | manifest the sink appends to | required with `--export-command` |
+| `--quota-snapshot PATH` | provider reading, read by its registered format (the `.verify/d1-t4-parallel/weekly-budget.json` shape is `kaggle-weekly`) | a reading with no next reset time is refused: usage would never renew |
+| `--quota-format NAME` | which snapshot reader to use: `auto` (default), `kaggle-weekly` or `provider-line` | an unregistered name is refused, listing the registered ones |
+| `--quota-ledger PATH` | ledger the session hours are charged to | snapshot without ledger, or ledger without snapshot, is refused |
+| `--session-chunk-hours H` | hours this stage declares against the allowance | a chunk above the remaining allowance is refused before a step runs |
+| `--max-session-minutes M` | stop at a checkpoint boundary inside M minutes | `M` at or above the provider cap, or above the declared chunk, is refused |
+| `--session-cap-minutes C` | the provider's own per-session limit, default 720 (Kaggle's documented 12 h) | a `--max-session-minutes` at or above `C` is refused |
+
+Retention prunes only after the newest kept checkpoint loads and verifies, so a
+prune pass never deletes the file a resume needs. The export sink records
+`size_bytes`, `sha256`, `step` and `tokens_seen` for every delivered file and
+reports `unverifiable` entries for a command sink, whose bytes it cannot re-read.
+Only rank zero keeps the index, delivers exports, charges the ledger and decides
+where the session ends; every rank checks the same refusal and agrees on the
+stop, so no rank leaves a collective early.
+
+**Units, per field.** The ledger is a provider allowance counter, so every field
+carries the provider's own unit and nothing is multiplied by device count. For
+`kaggle-weekly`: `allowed_hours` is the renewable weekly GPU-enabled session
+allowance (30 h), `used_hours` and `provider_reserved_hours` are the provider's
+reading of usage and reservations in the same session hours, `next_reset_utc` is
+the provider's window boundary, and one wall-clock session hour with two T4s
+charges one hour. Those hours are not physical GPU-hours: two devices for one
+hour is two device-hours and still one allowance hour.
+For `provider-line` the file names its own `provider` and `unit`, so a Colab
+usage line is charged into its own ledger in Colab's units and its own window and
+is never debited to the Kaggle allowance (`docs/PROJECT_PLAN.md`: Colab usage is
+separate). A ledger whose stored `provider`/`unit` differ from the snapshot is
+refused rather than mixed. The ledger is keyed by the provider's next reset time:
+a fresh window discards the stored entries rather than carrying prior weeks'
+usage, and every session is charged once with a `training`/`evaluation`/`transfer`
+split, marked `failed` when the session aborted. `read_quota_snapshot` takes an
+optional format name and `register_snapshot_reader` adds a reader for another
+provider's shape; the format is a name in the file, never an assumption.
+
+The wall-time controller belongs to the runner, not to a provider: it knows a
+session budget, a monotonic clock and the provider cap it must stop ahead of
+(`--session-cap-minutes`, 720 for Kaggle). It stops only at a checkpoint
+boundary, and only when the next interval would cross the budget, so a stopped
+session leaves a checkpoint, a `run-progress.json` record and exit code **3**
+(distinct from 1 for a crash and 2 for a refused configuration). The record
+carries `step`, `tokens_seen`, `tokens_processed`, `tokens_scored`,
+`optimizer_steps`, the checkpoint name, the session seconds and their split, the
+provider cap, the remaining allowance hours and reset time with their provider
+and unit, and the resume command. The resumed run restores the same counters,
+loader cursor, both ranks' RNG and the corruption RNG from that checkpoint; a
+session budget never changes what a step computes.
 
 ## Limitations
 
