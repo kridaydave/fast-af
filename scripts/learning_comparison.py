@@ -68,6 +68,7 @@ FROZEN = {
     'ar': {'n_heads': 4},
     'parameter_tolerance': 0.01,
     'decision_margin_bpb': 0.02,
+    'learning_floor_margin_bpb': 0.10,
     'bootstrap_iterations': 2000,
     'bootstrap_seed': 1234,
     'wall_cap_seconds': 360,
@@ -92,9 +93,17 @@ class Schedule:
 # ---------------------------------------------------------------- models
 
 def _rope(length: int, dim: int, base: float = 10_000.0) -> tuple[torch.Tensor, torch.Tensor]:
+    """Rotary factors at FULL head_dim, [length, dim], so they broadcast onto q/k.
+
+    `_rotate_half` rotates the two halves of the last axis against each other, so
+    each frequency must appear twice: once for a coordinate and once for its
+    partner. Building the factors at dim/2 leaves the last axis half-length and
+    fails to broadcast against q/k, which carry the batch and head axes.
+    """
     inverse = 1.0 / (base ** (torch.arange(0, dim, 2).float() / dim))
     angles = torch.arange(length).float()[:, None] * inverse[None, :]
-    return angles.cos(), angles.sin()
+    cos, sin = angles.cos(), angles.sin()
+    return torch.cat((cos, cos), dim=-1), torch.cat((sin, sin), dim=-1)
 
 
 def _rotate_half(x: torch.Tensor) -> torch.Tensor:
@@ -352,6 +361,39 @@ def token_bytes_from_tokenizer(tokenizer, vocab_size: int) -> np.ndarray:
     return table
 
 
+def token_byte_values(tokenizer, vocab_size: int) -> list[bytes]:
+    """Exact UTF-8 bytes of each vocabulary entry, for the byte-unigram floor."""
+    return [tokenizer.decode([token], skip_special_tokens=False).encode('utf-8')
+            for token in range(vocab_size)]
+
+
+def byte_unigram_floor(train_batches, units, frozen, byte_values) -> dict:
+    """Model-free floor: bits/byte of a byte unigram fitted on the training split.
+
+    Coverage alone can look like learning. This baseline sees every byte of the
+    training split with no context, and is scored on exactly the held-out bytes
+    the arms are scored on. Add-0.5 smoothing over the 256 byte values is fixed
+    in advance.
+    """
+    counts = np.zeros(256, dtype=np.float64)
+    for batch in train_batches:
+        for token in batch.reshape(-1).tolist():
+            if token < len(byte_values) and token not in (0, 1, 2, 3, 4):
+                counts += np.bincount(np.frombuffer(byte_values[token], dtype=np.uint8),
+                                      minlength=256)
+    probabilities = (counts + 0.5) / (counts.sum() + 0.5 * 256)
+    keep = scored_mask(units, frozen['block_size'])
+    held_out = units[keep].tolist()
+    total_bits, total_bytes = 0.0, 0
+    for token in held_out:
+        for byte in byte_values[token]:
+            total_bits += -math.log2(float(probabilities[byte]))
+            total_bytes += 1
+    return {'bits_per_byte': total_bits / total_bytes, 'scored_bytes': total_bytes,
+            'scored_tokens': len(held_out), 'smoothing': 'add-0.5 over 256 byte values',
+            'label': 'model-free byte unigram, training split only'}
+
+
 def bits_per_byte(nll_nats, nbytes) -> float:
     """The single common measure: nats to bits, per held-out UTF-8 byte."""
     if nbytes <= 0:
@@ -362,20 +404,22 @@ def bits_per_byte(nll_nats, nbytes) -> float:
 @torch.no_grad()
 def unit_nll_d1(model, ids: torch.Tensor, block_size: int) -> torch.Tensor:
     """Summed NLL per sequence under full-block masking from clean prefixes."""
-    mask = torch.zeros_like(ids, dtype=torch.bool)
-    mask[:, block_size:] = True
+    mask = scored_mask(ids, block_size)
+    rows, columns = mask.nonzero(as_tuple=True)
     logits = model(ids, logits_mask=mask, clean_inputs=ids)
-    nll = F.cross_entropy(logits.float(), ids[mask], reduction='none')
-    return nll.reshape(ids.shape[0], -1).sum(dim=1)
+    nll = F.cross_entropy(logits.float(), ids[rows, columns], reduction='none')
+    return torch.zeros(ids.shape[0], dtype=nll.dtype).index_add_(0, rows, nll)
 
 
 @torch.no_grad()
 def unit_nll_ar(model, ids: torch.Tensor, block_size: int) -> torch.Tensor:
     """Summed NLL per sequence at the same positions under a causal model."""
-    positions = scored_positions(ids.shape[1], block_size)
+    keep = scored_mask(ids, block_size)
+    rows, columns = keep.nonzero(as_tuple=True)
     logits = model(ids)                                   # logits[t] predicts token t+1
-    chosen = logits[:, positions - 1, :].float().log_softmax(-1)
-    return (-chosen.gather(-1, ids[:, positions].unsqueeze(-1)).squeeze(-1)).sum(dim=1)
+    chosen = logits[rows, columns - 1, :].float().log_softmax(-1)
+    nll = -chosen.gather(-1, ids[rows, columns].unsqueeze(-1)).squeeze(-1)
+    return torch.zeros(ids.shape[0], dtype=nll.dtype).index_add_(0, rows, nll)
 
 
 def unit_metrics(arm, model, units, frozen, byte_table) -> tuple[torch.Tensor, torch.Tensor]:
@@ -385,6 +429,8 @@ def unit_metrics(arm, model, units, frozen, byte_table) -> tuple[torch.Tensor, t
     keep = scored_mask(units, block)
     table = torch.from_numpy(byte_table)[units]
     nbytes = (table * keep).sum(dim=1)
+    if int((nbytes > 0).sum()) != units.shape[0]:
+        raise ValueError('a held-out unit has no scored bytes')
     return nll.double(), nbytes.double()
 
 
@@ -522,6 +568,9 @@ def run(bundle, out, *, allow_unfrozen=False, threads=1, seeds=None, steps=None,
     batches, data_order = materialize_batches(bundle, frozen['steps'], frozen['batch_size'],
                                               17, vocab, frozen['seq_len'])
     units = held_out_units(bundle, frozen['batch_size'], vocab, frozen['seq_len'])
+    byte_values = token_byte_values(tokenizer, vocab)
+    floor = byte_unigram_floor(batches, units, frozen, byte_values)
+    log(json.dumps({'stage': 'learning_floor', **floor}))
     consumed_per_run = sum(int(batch.numel()) for batch in batches)
     log(json.dumps({'stage': 'data', 'data_order_sha256': data_order,
                     'consumed_per_run': consumed_per_run,
@@ -589,7 +638,7 @@ def run(bundle, out, *, allow_unfrozen=False, threads=1, seeds=None, steps=None,
                       'params': ar_params, 'parameter_gap': gap},
         'hardware': {'device': 'cpu', 'threads': threads,
                      'cuda_available': torch.cuda.is_available()},
-        'runs': results, 'summary': summarize(results, seeds),
+        'learning_floor': floor, 'runs': results, 'summary': summarize(results, seeds, floor),
         'accounting': {'logs': account_from_logs(Path('.verify')),
                        'fixture': measure_accounting(bundle, frozen, vocab)},
         'unmeasured': ['CUDA/T4 execution', 'GPU throughput', 'model quality at scale',
@@ -599,8 +648,13 @@ def run(bundle, out, *, allow_unfrozen=False, threads=1, seeds=None, steps=None,
     return document
 
 
-def summarize(results, seeds) -> dict:
+def summarize(results, seeds, floor) -> dict:
     margin = FROZEN['decision_margin_bpb']
+    floor_margin = FROZEN['learning_floor_margin_bpb']
+    floor_bpb = floor['bits_per_byte']
+    clears_floor = {arm: next(r for r in results
+                              if r['arm'] == arm and r['match'] == 'consumed')['eval']['bits_per_byte']
+                    <= floor_bpb - floor_margin for arm in ('d1', 'ar')}
     per_seed = {}
     for seed in seeds:
         d1 = next(r for r in results if r['arm'] == 'd1' and r['seed'] == seed)
@@ -627,7 +681,9 @@ def summarize(results, seeds) -> dict:
     ci_excludes_zero = all(row['delta_bootstrap']['ci95'][0] > 0
                            or row['delta_bootstrap']['ci95'][1] < 0
                            for row in per_seed.values())
-    if mean >= margin and positives and ci_excludes_zero:
+    if not all(clears_floor.values()):
+        decision = 'unmeasured'
+    elif mean >= margin and positives and ci_excludes_zero:
         decision = 'screen-favours-D1'
     elif mean <= -margin and negatives and ci_excludes_zero:
         decision = 'screen-rejects-D1'
@@ -639,7 +695,17 @@ def summarize(results, seeds) -> dict:
             'min_delta_bpb': float(deltas.min()), 'max_delta_bpb': float(deltas.max()),
             'delta_definition': 'AR bits/byte - D1 bits/byte; positive favours D1',
             'decision': decision,
+            'learning_floor': {'bits_per_byte': floor_bpb,
+                               'margin_bpb': floor_margin,
+                               'clears_floor': clears_floor,
+                               'meaning': 'an arm inside the margin shows no learning at this '
+                                          'budget: the verdict is unmeasured, not inconclusive'},
+            'scope': 'synthetic smoke_only fixture, 0.89M parameters, 60 steps, 3 seeds',
             'certification': 'none: a CPU screen can reject an arm and cannot certify one',
+            'd1_win_is_not_sample_efficiency': ('at matched consumed tokens all-block D1 processes '
+                                                '~2x tokens per step, so a D1 win is confounded '
+                                                'with about twice the compute; screen-rejects-D1 '
+                                                'is the stronger result'),
             'accounting_rule': ('consumed = tokens drawn from the loader; processed = tokens passed '
                                 'through the model; scored = masked targets in the loss')}
 

@@ -33,6 +33,10 @@ re-reads it as such.
 
 ## 2. The two arms
 
+**Scale, before anything else: this is a synthetic `smoke_only` fixture at 0.89M
+parameters, 60 steps and 3 seeds.** It is a screen, not a learning result, and
+every verdict below is scoped to exactly those four facts.
+
 | | Arm A — D1 hybrid | Arm B — causal AR baseline |
 |---|---|---|
 | Mixer | 4 layers, attention at every 4th (GQA), forward GDN elsewhere | 4 layers, all causal multi-head attention |
@@ -77,9 +81,13 @@ a claim of CUDA execution. This device has no GPU, and both arms run FP32 on CPU
 - **FLOPs per consumed token.** D1 all-block processes two streams (processed =
   2 × consumed) and pays for a chunked recurrent scan; AR processes each token
   once with quadratic attention. Matching consumed tokens therefore gives D1
-  roughly twice the model passes per step. A secondary arm pair matches the
-  leading-term FLOP estimate `6 · parameters · processed tokens` instead, and is
-  reported without a decision rule. Every FLOP number here is an **ESTIMATE**.
+  about twice the model passes per step, so any D1 win on the primary pair is
+  confounded with about twice the compute and is not a sample-efficiency result.
+  A secondary arm pair matches the leading-term FLOP estimate
+  `6 · parameters · processed tokens` instead; at v1 it is reported without a
+  decision rule, because one seed list at this scale cannot separate the arms at
+  matched FLOPs and pretending otherwise would turn an ESTIMATE into a verdict.
+  Every FLOP number here is an **ESTIMATE**.
 - **Wall time and memory.** CPU wall time is MEASURED per arm and per seed and
   reported; it is not a T4 number and not a throughput result.
 - **Objective.** Masked block CE and causal CE are different losses; §4 is the
@@ -140,13 +148,41 @@ beside BPB and never folded into the decision rule of §5.
 
 ## 5. Decision rule, sample size, falsification
 
-**Fixed in advance.** These are the only outcomes this screen can return.
+**Fixed in advance.** These are the only outcomes this screen can return. Every
+verdict row names its conditions: **synthetic `smoke_only` fixture, 0.89M
+parameters, 60 steps, 3 seeds.**
+
+First a gate that has nothing to do with the comparison. 0.89M parameters and 60
+steps may not move either arm past low-order statistics, and a difference between
+two barely-moved arms measures their initialisations, not their architectures.
+
+**Learning floor (pre-registered).** A byte-level unigram fitted on the training
+split only, evaluated on the identical scored held-out bytes, gives
+`floor_bpb`, the bits per byte obtainable from byte frequency alone (add-0.5
+smoothing over 256 byte values, fixed). Each arm must land at least **0.10
+bits/byte below `floor_bpb`**. If either arm does not, the verdict is
+`unmeasured` — recorded as "no learning at this budget", **not** `inconclusive` —
+and no architecture statement of any kind is made.
+
+Only if both arms clear the floor do the comparison rows apply:
 
 | Outcome | Condition |
 |---|---|
 | `screen-favours-D1` | mean paired Δ ≥ **+0.02 bits/byte**, every seed Δ > 0, and every within-run 95% bootstrap CI excludes 0 |
 | `screen-rejects-D1` | mean paired Δ ≤ **−0.02 bits/byte**, every seed Δ < 0, and every within-run 95% bootstrap CI excludes 0 |
 | `inconclusive` | anything else |
+
+**What `screen-favours-D1` does and does not mean — read this before quoting it.**
+At matched *consumed* tokens, all-block D1 passes two streams through the model
+and so processes ≈2× the tokens per step that the AR arm does. A D1 win on the
+primary pair is therefore **confounded with about twice the training compute**,
+and is **not evidence of sample efficiency** — it is one architecture given
+roughly twice the work winning by less than one might hope. `screen-rejects-D1` is
+the stronger result for exactly that reason: the AR baseline wins *while* D1 is
+spending ≈2× compute. A D1 win on the primary matched-consumed pair may not be
+quoted as evidence that D1 is the better seed; only the FLOP-matched pair could
+support that, and at v1 it carries **no decision rule** — it is reported beside
+the primary result and interpreted at v2 or not at all.
 
 Δ is defined as **BPB(AR) − BPB(D1)**, so positive favours D1. The margin is
 0.02 bits/byte, which is ≈0.08 bits/token at the fixture's measured 4.07
