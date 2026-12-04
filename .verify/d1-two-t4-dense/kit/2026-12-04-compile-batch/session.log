@@ -1,0 +1,101 @@
+[colab] Parsing notebook '/home/kriday/.capy/work/f10-notebook-604215d/d1-dense-qualification.ipynb'...
+/home/kriday/.local/share/uv/tools/google-colab-cli/lib/python3.13/site-packages/nbformat/validator.py:434: MissingIDFieldWarning: Cell is missing an id field, this will become a hard error in future nbformat versions. You may want to use `normalize()` on your notebooks before validations (available since nbformat 5.1.4). Previous versions of nbformat are fixing this issue transparently, and will stop doing so in the future.
+  _validate(nbdict, ref, version, version_minor, relax_add_props)
+[colab] Executing cell 1/4 - 0d537dcf...
+embedded_sha256 2181fa38b9a01ae35a0f8d4fb5ec9f6804957887649e2dbc13bd456e9fdb12fd
+files 47 bundle True
+[colab] Executing cell 2/4 - cfd26acb...
+{"source_commit": "604215d755c8d64bfe82cb328e4a86eac8ecfa93", "embedded_sha256": "961cdc707cbf871365b9fa42bcc61daec12879ecf8cef205c905c85c8c876b42", "device": {"hostname": "d60b160020b6", "machine": "Linux-6.6.159+-x86_64-with-glibc2.39", "cpu_count": 2, "python": "3.13.16"}, "session": {"provider": "Google Colab via the Colab CLI", "accelerator": "T4", "recorded_utc": "2026-12-04T10:38:12.683561+00:00"}}
+[colab] Executing cell 3/4 - 3ab13668...
+{"phase": "hardware", "status": "PASS", "exit_code": 0, "seconds": 4.175992990000026, "external_phase_cap_seconds": 60}
+{"phase": "screen-micro08", "status": "FAIL", "exit_code": 1, "seconds": 15.876852694000007, "external_phase_cap_seconds": 100}
+{"phase": "screen-micro04", "status": "PASS", "exit_code": 0, "seconds": 47.130194808, "external_phase_cap_seconds": 100}
+{"phase": "screen-micro02", "status": "PASS", "exit_code": 0, "seconds": 50.81140459400001, "external_phase_cap_seconds": 100}
+{"phase": "throughput-guard", "status": "FAIL", "exit_code": 1, "seconds": 175.06590593199996, "external_phase_cap_seconds": 300}
+{"phase": "throughput-compiled", "status": "FAIL", "exit_code": 124, "seconds": 300.00302584100007, "external_phase_cap_seconds": 300}
+{"phase": "throughput-prefetch", "status": "PASS", "exit_code": 0, "seconds": 157.88678413599996, "external_phase_cap_seconds": 300}
+{"phase": "throughput-prebuilt-repeated", "status": "SKIP_BUDGET", "remaining_seconds": 222.05414168200002}
+Traceback (most recent call last):
+  File "/content/d1-dense-qualification/src/experiments/d1_two_t4/qualify.py", line 732, in run
+    raise RuntimeError(f'the default candidate {DEFAULT_CANDIDATE} did not measure: {reason}')
+RuntimeError: the default candidate guard did not measure: FAIL
+
+EVIDENCE: /content/d1-dense-qualification/d1-dense-evidence.zip
+CONTROLLER_EXIT 1
+[0;31m---------------------------------------------------------------------------[0m[0;31mAssertionError[0m                            Traceback (most recent call last)[0;32m/tmp/ipykernel_348/4099291571.py[0m in [0;36m<cell line: 0>[0;34m()[0m
+[1;32m     16[0m     [0mprint[0m[0;34m([0m[0mline[0m[0;34m,[0m [0mend[0m[0;34m=[0m[0;34m""[0m[0;34m)[0m[0;34m[0m[0;34m[0m[0m
+[1;32m     17[0m [0mprint[0m[0;34m([0m[0;34m"CONTROLLER_EXIT"[0m[0;34m,[0m [0mprocess[0m[0;34m.[0m[0mwait[0m[0;34m([0m[0;34m)[0m[0;34m)[0m[0;34m[0m[0;34m[0m[0m
+[0;32m---> 18[0;31m [0;32massert[0m [0mprocess[0m[0;34m.[0m[0mreturncode[0m [0;34m==[0m [0;36m0[0m[0;34m[0m[0;34m[0m[0m
+[0m[0;31mAssertionError[0m: 
+[colab] Executing cell 4/4 - 33f2cbd2...
+{}
+{
+  "verdict": null,
+  "phases": [
+    {
+      "phase": "hardware",
+      "status": "PASS",
+      "exit_code": 0,
+      "seconds": 4.175992990000026,
+      "external_phase_cap_seconds": 60
+    },
+    {
+      "phase": "screen-micro08",
+      "status": "FAIL",
+      "exit_code": 1,
+      "seconds": 15.876852694000007,
+      "external_phase_cap_seconds": 100
+    },
+    {
+      "phase": "screen-micro04",
+      "status": "PASS",
+      "exit_code": 0,
+      "seconds": 47.130194808,
+      "external_phase_cap_seconds": 100
+    },
+    {
+      "phase": "screen-micro02",
+      "status": "PASS",
+      "exit_code": 0,
+      "seconds": 50.81140459400001,
+      "external_phase_cap_seconds": 100
+    },
+    {
+      "phase": "resume",
+      "status": "PASS",
+      "seconds": 110.16290752799998
+    },
+    {
+      "phase": "throughput-guard",
+      "status": "FAIL",
+      "exit_code": 1,
+      "seconds": 175.06590593199996,
+      "external_phase_cap_seconds": 300
+    },
+    {
+      "phase": "throughput-compiled",
+      "status": "FAIL",
+      "exit_code": 124,
+      "seconds": 300.00302584100007,
+      "external_phase_cap_seconds": 300
+    },
+    {
+      "phase": "throughput-prefetch",
+      "status": "PASS",
+      "exit_code": 0,
+      "seconds": 157.88678413599996,
+      "external_phase_cap_seconds": 300
+    },
+    {
+      "phase": "throughput-prebuilt-repeated",
+      "status": "SKIP_BUDGET",
+      "remaining_seconds": 222.05414168200002
+    }
+  ]
+}
+[0;31m---------------------------------------------------------------------------[0m[0;31mAssertionError[0m                            Traceback (most recent call last)[0;32m/tmp/ipykernel_348/1481530510.py[0m in [0;36m<cell line: 0>[0;34m()[0m
+[1;32m      4[0m print(json.dumps({"verdict": result.get("verdict"),
+[1;32m      5[0m                   "phases": result.get("phases")}, indent=2))
+[0;32m----> 6[0;31m [0;32massert[0m [0mresult[0m[0;34m[[0m[0;34m"status"[0m[0;34m][0m [0;34m==[0m [0;34m"PASS"[0m[0;34m,[0m [0mresult[0m[0;34m.[0m[0mget[0m[0;34m([0m[0;34m"error"[0m[0;34m)[0m [0;32mor[0m [0mresult[0m[0;34m[[0m[0;34m"status"[0m[0;34m][0m[0;34m[0m[0;34m[0m[0m
+[0m[0;31mAssertionError[0m: the default candidate guard did not measure: FAIL
+[colab] Saving notebook with outputs to '/home/kriday/.capy/work/f10-notebook-604215d/d1-dense-qualification_output.ipynb'...

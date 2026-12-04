@@ -1,0 +1,46 @@
+[
+  {
+    "micro_batch": 8,
+    "status": "OOM",
+    "exit_code": null,
+    "log_tail": null
+  },
+  {
+    "status": "PASS",
+    "micro_batch": 4,
+    "grad_accum": 16,
+    "per_device_micro": 4,
+    "world_size": 1,
+    "updates": 2,
+    "seconds": 20.062496153000012,
+    "consumed": 131072,
+    "processed": 262144,
+    "scored": 66426,
+    "masked_ce": 10.454950809923824,
+    "grad_norm": 2.32010555267334,
+    "optimizer_step_skipped": false,
+    "finite": true,
+    "peak_allocated_bytes": 14134778368,
+    "peak_reserved_bytes": 14797504512,
+    "device_total_memory_bytes": 15637086208
+  },
+  {
+    "status": "PASS",
+    "micro_batch": 2,
+    "grad_accum": 32,
+    "per_device_micro": 2,
+    "world_size": 1,
+    "updates": 2,
+    "seconds": 22.375614358000007,
+    "consumed": 131072,
+    "processed": 262144,
+    "scored": 66450,
+    "masked_ce": 10.45709179834462,
+    "grad_norm": 2.360623359680176,
+    "optimizer_step_skipped": false,
+    "finite": true,
+    "peak_allocated_bytes": 8136921088,
+    "peak_reserved_bytes": 8415870976,
+    "device_total_memory_bytes": 15637086208
+  }
+]

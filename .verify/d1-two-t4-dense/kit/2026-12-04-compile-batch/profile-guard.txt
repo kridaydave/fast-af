@@ -1,0 +1,32 @@
+-------------------------------------------------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  
+                                                   Name    Self CPU %      Self CPU   CPU total %     CPU total  CPU time avg     Self CUDA   Self CUDA %    CUDA total  CUDA time avg    # of Calls  
+-------------------------------------------------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  
+                                            aten::copy_         4.03%      44.128ms         7.65%      83.710ms      21.214us      97.907ms        16.89%      97.907ms      24.812us          3946  
+                                               aten::to         0.60%       6.585ms        16.30%     178.234ms      60.336us       0.000us         0.00%      79.243ms      26.826us          2954  
+                                         aten::_to_copy         1.82%      19.947ms        15.69%     171.649ms      65.465us       0.000us         0.00%      79.243ms      30.222us          2622  
+                                               aten::mm         2.80%      30.607ms         3.82%      41.728ms      59.697us      64.127ms        11.06%      64.127ms      91.741us           699  
+                                            aten::fill_         6.47%      70.779ms        13.76%     150.454ms      20.098us      60.672ms        10.47%      60.672ms       8.105us          7486  
+                                              aten::mul         3.01%      32.917ms         4.71%      51.560ms      33.481us      60.135ms        10.37%      60.135ms      39.049us          1540  
+                                           aten::linear         0.24%       2.587ms         6.26%      68.515ms     163.910us       0.000us         0.00%      57.509ms     137.580us           418  
+                                              aten::bmm         5.48%      59.934ms        12.24%     133.841ms      78.545us      41.829ms         7.22%      55.437ms      32.534us          1704  
+      autograd::engine::evaluate_function: MulBackward0         1.09%      11.955ms         5.50%      60.164ms     137.674us       0.000us         0.00%      51.208ms     117.181us           437  
+autograd::engine::evaluate_function: ScaledDotProduc...         0.02%     177.463us         0.17%       1.852ms     463.012us       0.000us         0.00%      44.964ms      11.241ms             4  
+            ScaledDotProductEfficientAttentionBackward0         0.00%      46.409us         0.15%       1.675ms     418.646us       0.000us         0.00%      44.964ms      11.241ms             4  
+aten::_scaled_dot_product_efficient_attention_backwa...         0.01%     129.949us         0.15%       1.628ms     407.044us       0.000us         0.00%      44.964ms      11.241ms             4  
+                    aten::_efficient_attention_backward         0.02%     244.437us         0.13%       1.410ms     352.576us      44.156ms         7.62%      44.964ms      11.241ms             4  
+void at::native::vectorized_elementwise_kernel<4, at...         0.00%       0.000us         0.00%       0.000us       0.000us      44.398ms         7.66%      44.398ms      11.343us          3914  
+fmha_cutlassB_f16_aligned_64x64_k64_sm75(PyTorchMemE...         0.00%       0.000us         0.00%       0.000us       0.000us      44.156ms         7.62%      44.156ms      11.039ms             4  
+void at::native::vectorized_elementwise_kernel<4, at...         0.00%       0.000us         0.00%       0.000us       0.000us      44.086ms         7.61%      44.086ms      29.158us          1512  
+                                            aten::clone         0.69%       7.504ms         7.04%      76.986ms      67.770us       0.000us         0.00%      42.253ms      37.195us          1136  
+autograd::engine::evaluate_function: _TensorCoreMMBa...         1.06%      11.554ms        16.03%     175.333ms     317.633us       0.000us         0.00%      41.035ms      74.339us           552  
+                                  _TensorCoreMMBackward         3.52%      38.525ms        14.97%     163.779ms     296.702us       0.000us         0.00%      41.035ms      74.339us           552  
+       autograd::engine::evaluate_function: MmBackward0         0.40%       4.380ms         3.62%      39.547ms     169.731us       0.000us         0.00%      40.973ms     175.851us           233  
+                                            MmBackward0         0.35%       3.789ms         3.22%      35.167ms     150.931us       0.000us         0.00%      40.973ms     175.851us           233  
+                                          _TensorCoreMM         1.91%      20.940ms        13.82%     151.168ms     262.444us       0.000us         0.00%      39.802ms      69.100us           576  
+                          aten::linalg_solve_triangular         0.30%       3.319ms         1.80%      19.667ms     409.730us      28.844ms         4.98%      38.143ms     794.641us            48  
+void at::native::elementwise_kernel<128, 2, at::nati...         0.00%       0.000us         0.00%       0.000us       0.000us      38.045ms         6.56%      38.045ms      36.865us          1032  
+void at::native::vectorized_elementwise_kernel<4, at...         0.00%       0.000us         0.00%       0.000us       0.000us      36.812ms         6.35%      36.812ms      21.072us          1747  
+-------------------------------------------------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  
+Self CPU time total: 1.094s
+Self CUDA time total: 579.644ms
+

@@ -1,0 +1,162 @@
+[
+  {
+    "name": "guard",
+    "staging": "guarded",
+    "allocator": null,
+    "status": "FAIL",
+    "exit_code": 1
+  },
+  {
+    "name": "compiled",
+    "staging": "guarded",
+    "allocator": null,
+    "status": "FAIL",
+    "exit_code": 124
+  },
+  {
+    "name": "prefetch",
+    "staging": "prefetch",
+    "allocator": null,
+    "compile": false,
+    "status": "PASS",
+    "candidate": true,
+    "numerics": "bit-identical: the same ids, masks, counts and arithmetic",
+    "processed_input_tokens_per_second": 5182.398647329206,
+    "processed_input_tokens_per_second_pooling": "wall_seconds",
+    "processed_input_tokens_per_second_steady_windows": 6102.2396620239815,
+    "processed_input_tokens_per_second_wall": 5182.398647329206,
+    "band": "BELOW_STOP_THRESHOLD",
+    "bands": {
+      "steady_windows": "ABOVE_STOP_BELOW_GREEN_BAND",
+      "wall": "BELOW_STOP_THRESHOLD"
+    },
+    "clears_stop": false,
+    "gate_verdict": "BELOW_STOP_THRESHOLD",
+    "delta_vs_record": 10.470919340785258,
+    "warmup_seconds": 22.867023926,
+    "timed_seconds": 128.87596088599992,
+    "untimed_seconds": 22.87461901300003,
+    "peak_allocated_bytes_per_device": 8153453568,
+    "peak_reserved_bytes_per_device": 8703180800,
+    "peak_margin_ok": true,
+    "updates": [
+      {
+        "window": 0,
+        "update": 1,
+        "seconds": 21.625751306999973,
+        "stage_seconds": 0.049977217999980894,
+        "compute_seconds": 21.57885508600009,
+        "step_seconds": 0.04684699799997816,
+        "stage_segments": {
+          "ids": 0.011607650000428293,
+          "mask": 0.03725141800066467,
+          "count": 0.0010416550002219083
+        }
+      },
+      {
+        "window": 0,
+        "update": 2,
+        "seconds": 21.675050800999998,
+        "stage_seconds": 0.03917550900007427,
+        "compute_seconds": 21.62748834499996,
+        "step_seconds": 0.04753329200002554,
+        "stage_segments": {
+          "ids": 0.010129590000701683,
+          "mask": 0.028049547000023267,
+          "count": 0.0009284579999757625
+        }
+      },
+      {
+        "window": 1,
+        "update": 1,
+        "seconds": 21.389711613999907,
+        "stage_seconds": 0.06272758800002975,
+        "compute_seconds": 21.339845329000013,
+        "step_seconds": 0.04980773299996599,
+        "stage_segments": {
+          "ids": 0.013805393999973603,
+          "mask": 0.045378834000416646,
+          "count": 0.0034528480001654316
+        }
+      },
+      {
+        "window": 1,
+        "update": 2,
+        "seconds": 21.259344820000024,
+        "stage_seconds": 0.06546903900004963,
+        "compute_seconds": 21.231715311000016,
+        "step_seconds": 0.02759014000002935,
+        "stage_segments": {
+          "ids": 0.020251488000212703,
+          "mask": 0.04337676600027862,
+          "count": 0.0017835190002415402
+        }
+      },
+      {
+        "window": 2,
+        "update": 1,
+        "seconds": 21.435924849999992,
+        "stage_seconds": 0.07036938299995654,
+        "compute_seconds": 21.387227639000002,
+        "step_seconds": 0.04865815499999826,
+        "stage_segments": {
+          "ids": 0.015636146999895573,
+          "mask": 0.04808614799958377,
+          "count": 0.006561137000289818
+        }
+      },
+      {
+        "window": 2,
+        "update": 2,
+        "seconds": 21.456752276999964,
+        "stage_seconds": 0.06275167599994802,
+        "compute_seconds": 21.40678726400006,
+        "step_seconds": 0.04990074399995592,
+        "stage_segments": {
+          "ids": 0.01349074799986738,
+          "mask": 0.043641844000035235,
+          "count": 0.005544372000031217
+        }
+      }
+    ],
+    "throughput": {
+      "pooling": "wall_seconds",
+      "duration": "short",
+      "gate_rule": "aggregate over wall_seconds below 1800 s; at or above 1800 s the steady-window mean is the gate and its untimed overhead is stated",
+      "seconds": 128.87596088599992,
+      "timed_seconds": 128.87596088599992,
+      "wall_seconds": 151.75057989899994,
+      "warmup_seconds": 22.867023926,
+      "untimed_seconds": 22.87461901300003,
+      "consumed": 393216,
+      "processed": 786432,
+      "scored": 196356,
+      "skipped": 0,
+      "processed_tokens_per_second": 5182.398647329206,
+      "consumed_tokens_per_second": 2591.199323664603,
+      "scored_tokens_per_second": 1293.9390421485566,
+      "band": "BELOW_STOP_THRESHOLD",
+      "bands": {
+        "steady_windows": "ABOVE_STOP_BELOW_GREEN_BAND",
+        "wall": "BELOW_STOP_THRESHOLD"
+      },
+      "steady_windows": {
+        "consumed_tokens_per_second": 3051.1198310119908,
+        "processed_tokens_per_second": 6102.2396620239815,
+        "scored_tokens_per_second": 1523.6045469619507
+      },
+      "wall": {
+        "consumed_tokens_per_second": 2591.199323664603,
+        "processed_tokens_per_second": 5182.398647329206,
+        "scored_tokens_per_second": 1293.9390421485566
+      },
+      "processed_tokens_per_second_thresholds": {
+        "stop": 6000.0,
+        "green_band": 13000.0
+      },
+      "peak_allocated_bytes": 8153453568,
+      "peak_reserved_bytes": 8703180800,
+      "windows": 3
+    }
+  }
+]
