@@ -141,7 +141,11 @@ def build(prepared, tokenizer_dir, output, train_tokens=100_000_000,
         if corpus.get('sources'):
             directory=target/'source-provenance';directory.mkdir()
             for index,source in enumerate(corpus['sources']):
-                export=Path(source['export_manifest'])
+                # A source config records its export paths relative to itself, which
+                # sits beside the prepared directory. Resolving them against the
+                # working directory made an otherwise identical build depend on where
+                # it was launched from.
+                export=Path(prepared).parent/source['export_manifest']
                 if filehash(export)!=source['export_manifest_sha256']:
                     raise ValueError('source export evidence changed')
                 metadata=json.loads(export.read_text())
