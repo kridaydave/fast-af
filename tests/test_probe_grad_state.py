@@ -75,3 +75,43 @@ def test_backward_still_reaches_every_parameter_after_a_probe(monkeypatch, tiny,
     for name, parameter in model.named_parameters():
         assert parameter.grad is not None, name
         assert bool(torch.isfinite(parameter.grad).all()), name
+
+
+def _call_probe_inside_a_region(module, enabled):
+    """Call a probe inside a grad region and report the flag at its boundaries."""
+    with torch.set_grad_enabled(enabled):
+        before = torch.is_grad_enabled()
+        module.probe()
+        inside = torch.is_grad_enabled()
+    return before, inside, torch.is_grad_enabled()
+
+
+@pytest.mark.parametrize('module', MODULES, ids=lambda m: m.__name__.rsplit('.', 1)[-1])
+@pytest.mark.parametrize('enabled', (True, False), ids=('grad-on', 'grad-off'))
+def test_the_probe_leaves_the_callers_grad_flag_unchanged(monkeypatch, tiny, module, enabled):
+    # The invariant a future probe breaks: whatever the caller had, it still has
+    # after the probe, inside the caller's own region and after it closes. A probe
+    # that re-enables grad on the way out fails the grad-off case; one that leaves
+    # it off fails the grad-on case. Both are the recorded defect, from either side.
+    _shrink(monkeypatch, module, tiny)
+    before, inside, after = _call_probe_inside_a_region(module, enabled)
+    assert before is enabled
+    assert inside is enabled, 'the probe changed grad mode inside its caller region'
+    assert after is True, 'the probe left the process disabled after its caller region closed'
+
+
+@pytest.mark.parametrize('module', MODULES, ids=lambda m: m.__name__.rsplit('.', 1)[-1])
+def test_a_backward_after_a_probe_in_a_no_grad_region_still_reaches_parameters(
+        monkeypatch, module, tiny):
+    # The failing suite order, exactly: a probe runs while grad is off, then a
+    # training step in the same process must still build a graph and backprop.
+    _shrink(monkeypatch, module, tiny)
+    with torch.no_grad():
+        module.probe()
+    model = D1LM(32000, 8, tiny)
+    loss = model(torch.randint(5, 32000, (1, 8))).float().square().mean()
+    assert loss.grad_fn is not None, 'the loss lost its graph after a probe in a no_grad region'
+    loss.backward()
+    for name, parameter in model.named_parameters():
+        assert parameter.grad is not None, name
+        assert bool(torch.isfinite(parameter.grad).all()), name
