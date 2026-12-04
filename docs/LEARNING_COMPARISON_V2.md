@@ -337,7 +337,9 @@ across the three v1 seeds (`results_learning_comparison_cpu.json`,
 seeds cannot resolve 0.02** — the interval is 2.1× the margin, so a 3-seed session
 would return `inconclusive` for any true effect below ≈0.042 bits/byte no matter how
 clean the run. Six seeds is what keeping v1's 0.02 margin costs. Twelve would resolve
-0.011 and does not fit the wall cap; it is not proposed.
+0.011, but only by halving the token budget again — 0.85 tokens per parameter for D1
+inside the same wall cap — which buys precision in the margin while risking the
+learning floor that makes the comparison exist. It is not proposed.
 
 **The risk this table carries, stated in advance.** The v1 sd was measured at 0.89M
 parameters and 30 updates; v2 runs 4× wider for 12–20× the updates, where seed spread
@@ -526,9 +528,10 @@ is not the response.
    ESTIMATE, `docs/TRAINING_RECIPE_T4_PILOT.md` §8) where it is a pretraining
    decision rather than a screen.
 2. **The seed spread is too large for the margin at any affordable seed count.** If
-   the measured v2 seed sd is ≥ 0.04 bits/byte, the seeds needed to resolve 0.02
-   exceed 24 — four or more sessions for one screen. Abandon; do not run a
-   24-seed sweep.
+   the measured v2 seed sd is ≥ 0.04 bits/byte, holding the 0.02 margin needs ≥18
+   seeds, and 18 seeds inside the same wall cap leave the D1 arm 0.57 tokens per
+   parameter — the comparison stops existing before the margin does. Abandon; do not
+   run an 18-seed sweep.
 3. **The arms have not separated and the slope says they will not.** If the mid-run
    evaluation (seed 17, midpoint) and the final evaluations place the arms within
    ±0.02 with no monotone separation in the last quarter of the schedule, more steps
