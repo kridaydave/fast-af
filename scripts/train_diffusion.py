@@ -24,7 +24,7 @@ import shlex
 import subprocess
 import time
 from dataclasses import asdict, dataclass, field, replace
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 import numpy as np
@@ -449,9 +449,12 @@ class Prefetch:
         device = device if device is not None else cfg.device
 
         def work():
-            context = (torch.cuda.device(device) if str(device).startswith('cuda')
-                       else nullcontext())
+            # Everything the worker needs is inside the try: a fault in the setup
+            # line is a fault the consumer must see, and a bare `except` below it
+            # leaves the consumer waiting on a queue nobody will fill.
             try:
+                context = (torch.cuda.device(device) if str(device).startswith('cuda')
+                           else nullcontext())
                 with context:
                     while True:
                         cursor = loader.state_dict()
