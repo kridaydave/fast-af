@@ -1,0 +1,116 @@
+# Coherent answers: short factual and open prompts.
+# Frozen in feasibility-v1. A changed case is a new version, never an edit.
+# See docs/FEASIBILITY_SUITE.md for the rule semantics and gates.
+schema: feasibility-cases/v1
+cases_version: feasibility-v1
+axis: coherence
+gate:
+  min_passed: 9
+  rationale: "75% of 12 cases: tolerates a few factual misses, not broad incoherence."
+generation:
+  max_new_tokens: 128
+  steps: 8
+  block_size: 32
+  do_sample: false
+  temperature: 0.0
+  commit: greedy
+  confidence: null
+  seed: 0
+
+cases:
+  - id: co-01
+    property: "Answers a one-fact question with the accepted capital."
+    prompt: "What is the capital of Australia?"
+    rule:
+      contains_any: ["canberra"]
+      max_words: 40
+      no_degenerate_repeat: true
+
+  - id: co-02
+    property: "Answers a one-fact calendar question with the correct day count."
+    prompt: "How many days are in a leap year?"
+    rule:
+      contains_any: ["366"]
+      max_words: 40
+
+  - id: co-03
+    property: "Names the gas plants absorb, in either common phrasing."
+    prompt: "Which gas do plants take in from the air during photosynthesis?"
+    rule:
+      contains_any: ["carbon dioxide", "co2"]
+      max_words: 40
+
+  - id: co-04
+    property: "Produces the correct product of two small integers."
+    prompt: "What is 17 multiplied by 6?"
+    rule:
+      contains_any: ["102"]
+      max_words: 40
+
+  - id: co-05
+    property: "Continues a doubling sequence with the next term."
+    prompt: "Continue the sequence: 2, 4, 8, 16, ..."
+    rule:
+      contains_any: ["32"]
+      max_words: 30
+
+  - id: co-06
+    property: "Writes a relevant short description of what a battery does."
+    prompt: "Describe in one or two sentences what a battery does."
+    rule:
+      contains_any: ["stor", "energy", "power", "electric"]
+      min_words: 12
+      max_words: 90
+      no_degenerate_repeat: true
+
+  - id: co-07
+    property: "Explains a physical fact with a relevant causal statement, not word salad."
+    prompt: "In one short paragraph, explain why ice floats on water."
+    rule:
+      contains_any: ["less dense", "density", "lighter"]
+      min_words: 15
+      max_words: 120
+      no_degenerate_repeat: true
+
+  - id: co-08
+    property: "Follows a hard length and lexical constraint in a single sentence."
+    prompt: "Write a single sentence that contains exactly the words red and bicycle."
+    rule:
+      contains_all: ["red", "bicycle"]
+      max_words: 40
+      max_sentences: 1
+
+  - id: co-09
+    property: "Defines a programming term in one sentence using relevant vocabulary."
+    prompt: "Define the term return value in programming in one sentence."
+    rule:
+      contains_any: ["function", "method", "procedure", "caller"]
+      max_words: 45
+      max_sentences: 1
+      no_degenerate_repeat: true
+
+  - id: co-10
+    property: "Summarizes a supplied situation within a stated sentence budget."
+    prompt: >-
+      Summarize this situation in three sentences or fewer: a farmer loses a
+      horse, searches for it, and finds it grazing by the river.
+    rule:
+      contains_any: ["horse"]
+      min_words: 15
+      max_words: 100
+      max_sentences: 3
+      no_degenerate_repeat: true
+
+  - id: co-11
+    property: "Answers a one-fact chemistry question with the symbol, not a word that contains the letters."
+    prompt: "What is the chemical symbol for sodium?"
+    rule:
+      regex: "\\bNa\\b"
+      max_words: 30
+
+  - id: co-12
+    property: "Applies a stated ordering operation instead of echoing the input order."
+    prompt: "Sort these numbers in ascending order: 7, 2, 9."
+    rule:
+      regex: "2\\D{0,12}7\\D{0,12}9"
+      max_words: 30

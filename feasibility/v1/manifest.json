@@ -1,0 +1,17 @@
+{
+  "schema": "feasibility-manifest/v1",
+  "cases_version": "feasibility-v1",
+  "files": {
+    "coherence.yaml": "8e0d0e6364760c4fbc93aab8dfdbe20f76ec3fb75dbd7c3e966e898677f49850",
+    "retention.yaml": "8b632ede6fa0da7d69a03a7f55cb32beea406f7fd1231205893407b0e5b26391",
+    "uncertainty.yaml": "9f3c3a768d929774afd537305289a1cfd3d73ad5065ded338b3be34175c326a5"
+  },
+  "cases_sha256": "1cfe72c84af2b7bff50fec89f109cf5dbc93573641eac64d34ad0ed369898ed7",
+  "gates": {
+    "coherence": 9,
+    "retention": 5,
+    "uncertainty": 8
+  },
+  "frozen_at_utc": "2026-12-04T08:25:25.232916+00:00",
+  "notes": "Sealed before the first bounded training run. A changed case file is a new version directory, never an edit here."
+}
