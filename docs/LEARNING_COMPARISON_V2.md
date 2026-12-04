@@ -25,8 +25,11 @@ a T4 (`scripts/flop_accounting_v2.py`; anchor MEASURED below). The twelve runs
 *sum* 96.1M consumed tokens, but that is six passes over the same prefix, not six
 passes over the corpus: the six seeds share one hashed batch list, so the unique
 corpus each seed reads is its own arm's prefix — 9,797,632 tokens for the AR arm,
-**12.57 % of the 77,941,965 unique tokens the training-v1 corpus actually holds**
-(DERIVED, §8.1). The corpus itself is read once, with no repetition and no epoch.
+**21,417,871 bytes, 6.64 % of the training-v1 corpus by bytes** (DERIVED, §8.1). The
+earlier 12.57 % counted the same text with the 32k v1 tokenizer, which reads these
+bytes as 77,941,965 tokens; the 768-entry vocabulary the arms are built for reads
+them as 147,538,922 (§8.1). The corpus itself is read once, with no repetition and
+no epoch.
 The data *order* is shared across the six seeds by design — v1's convention, one
 fixed hashed batch list — so the six seeds measure initialisation spread, not data
 spread, and that is what §6's seed sd is a spread over.
@@ -440,16 +443,39 @@ steps_AR = round( 380 × 1.5738 ) = 598
 DERIVED. Micro-batch 8 × accumulation 2 × context 1024 = 16,384 consumed tokens per
 update, both arms.
 
-### 8.1 The corpus these budgets are spent against, and the mixture
+### 8.1 The corpus these budgets are spent against, its vocabulary, and the mixture
 
 The budget table above was written against "a 100M-token training-v1 bundle". The
-corpus that exists is smaller and has no code bucket, and this subsection is the
-correction: **77,941,965 unique training tokens (47,246,220 web, 30,695,745 math)
-and 1,671,225 validation tokens**, MEASURED by `.verify/training-v1-corpus`
-(FAAF-13) under the 32k tokenizer, with `code` recorded `absent` because
-`bigcode/the-stack-dedup` is gated and the build device holds no Hugging Face read
-token. The v1 mixture of 50/35/15 could not be built from it at all: the builder
-refused with `code` short 49,991,680 tokens (`docs/TRAINING_DATA.md` §0).
+corpus that exists is smaller, has no code bucket, and is read through a 768-entry
+vocabulary, and this subsection is the correction to all three.
+
+**The vocabulary, and what it does to the token counts.** `FROZEN['v2']['vocab_size']`
+is 768, because a tied embedding is what the 3.63M arm can afford; the corpus was
+first measured with the v1 32k tokenizer, and `resolve_frozen` refuses that bundle at
+the first step — at 32,000 entries the tied embedding alone is 32,000 × 192 = 6.144M
+parameters, so the arm would instantiate at 3,630,360 − 147,456 + 6,144,000 =
+**9,626,904** instead of 3,630,360. The design stays at 768 and the corpus
+was re-tokenized, not redesigned: at 32k, 9.63M parameters and a 6.23M-token D1 seed
+is 0.65 tokens per parameter against the 1.71 §1 needs to say anything. **Identical
+documents, identical bytes, two token counts** (FAAF-13; `.verify/training-v1-corpus`
+at 32k, `.verify/training-v1-v2-bundle` at 768):
+
+| | 32k (earlier record) | **768 (the bundle the arms read)** |
+|---|---:|---:|
+| train tokens | 77,941,965 | **147,538,922** (web 93,868,936 / math 53,669,986) |
+| validation tokens | 1,671,225 | **3,174,853** (web 2,187,055 / math 987,798) |
+| train UTF-8 bytes | 322,523,817 | 322,523,817 unchanged |
+| validation UTF-8 bytes | 6,963,370 | 6,963,370 unchanged |
+| bytes per token, train | 4.1380 | **2.1860** |
+| bytes per token, validation | 4.1666 | 2.1933 |
+| text in one 1024-token context | 4,237 bytes | **2,238 bytes (52.8 %)** |
+
+`code` is recorded `absent` because `bigcode/the-stack-dedup` is gated and the build
+device holds no Hugging Face read token, and the v1 mixture of 50/35/15 could not be
+built at all: the builder refused with `code` short 49,991,680 tokens
+(`docs/TRAINING_DATA.md` §0). The 32k token counts are kept above because the corpus
+document of record still holds them; they describe the same bytes, and only the
+tokenizer differs.
 
 **Two buckets, 7:3.** The v1 weights renormalise over the buckets that survive:
 `{'code': 10, 'web': 7, 'math': 3}` → `{'web': 7, 'math': 3}`, 70 % web and 30 %
@@ -465,34 +491,73 @@ the audit refuses any mixture that is not one of the two recorded ones.
 | Requirement | Value | Label |
 |---|---:|---|
 | consumed tokens per update (both arms) | 16,384 | DERIVED, §8 |
-| D1 prefix per seed, 380 updates | 6,225,920 | DERIVED |
-| AR prefix per seed, 598 updates | **9,797,632** | DERIVED |
+| D1 prefix per seed, 380 updates | 6,225,920 tokens = 13,610,019 bytes | DERIVED |
+| AR prefix per seed, 598 updates | **9,797,632 tokens = 21,417,871 bytes** | DERIVED |
 | unique train tokens the run needs (the larger arm binds) | **9,797,632** | DERIVED |
-| as a fraction of the corpus | **12.57 %** | DERIVED |
-| whole 10-sequence cycles the builder needs (train) | 957 → 9,799,680 tokens | DERIVED |
-| validation contexts × context | 240 × 1024 = 245,760 | DERIVED |
-| whole cycles for validation | 24 → 245,760 tokens (14.71 % of validation) | DERIVED |
-| whole cycles the 7:3 mixture can build from this corpus | 6,591 → 67,491,840 tokens (web is the binding bucket) | DERIVED |
+| as a fraction of the corpus, 768 tokens | **6.64 %** of 147,538,922 | DERIVED |
+| as a fraction of the corpus, bytes | **6.64 %** of 322,523,817 | DERIVED |
+| whole 10-sequence cycles the builder needs (train) | 957 → 9,799,680 tokens = 21,422,348 bytes | DERIVED |
+| validation contexts × context | 240 × 1024 = 245,760 tokens (7.74 % of validation) | DERIVED |
+| whole cycles for validation | 24 → 245,760 tokens | DERIVED |
+| whole cycles the 7:3 mixture can build from this corpus | 13,095 → 134,092,800 tokens (web is the binding bucket) | DERIVED |
 | epochs | 0 | frozen |
 
-The read is therefore **not** corpus-bound: one seed reads 12.57 % of the corpus
-and the mixture can build 6,591 cycles against the 957 the cell needs, so a
-6.9× larger budget would still fit inside one pass. Nothing here repeats a token,
-and no data order changes mid-session — a builder that cannot satisfy a quota
+**Read the fraction carefully.** 6.64 % is the same text the earlier paragraph
+called 12.57 %: the 32k tokenizer counts 77,941,965 tokens for it and the 768
+tokenizer counts 147,538,922, and a fraction computed in tokens moves with the
+tokenizer even though the corpus does not. In bytes the requirement is 21,417,871 of
+322,523,817, and that is the number that means "how much of the corpus one seed
+reads". The bundle was built to exactly 957 and 24 cycles with no rounding, and its
+audit passes over 67,580 candidate documents with zero benchmark overlaps and zero
+duplicates (`.verify/training-v1-v2-bundle`, fingerprint `e8f64506334b4184`).
+
+The read is therefore **not** corpus-bound: one seed reads 6.64 % of the corpus by
+bytes and the mixture can build 13,095 cycles against the 957 the cell needs, so a
+13.7× larger token budget would still fit inside one pass. Nothing here repeats a
+token, and no data order changes mid-session — a builder that cannot satisfy a quota
 refuses (`insufficient unique source tokens (no repetition allowed)`) rather than
 oversampling. `scripts/learning_comparison.py::check_v2_corpus` recomputes every
-number in this table from the pinned updates and the pinned corpus totals and
-refuses a drift, so a document, a pin and a builder cannot disagree.
+number in this table from the pinned updates, the pinned corpus totals and the pinned
+bytes per token, and refuses a drift, so a document, a pin and a builder cannot
+disagree.
 
-**What the corpus costs in resolving power: nothing on the step budget, and the
-mixture transfer on the prior.** No update is given up to fit the corpus — the
-requirement is 12.57 % of what is available, so 380 and 598 stand, the 1.5738 ratio
-stands, and the 0.0075 % residual stands. What does move is §6's seed-sd prior
-(0.0167 bits/byte), which v1's screen measured on a fixture that was 50 % code: with
-code absent the run measures a different mixture, so the prior is an ESTIMATE
-carried across a mixture change and §6's half-widths inherit that weakness. It does
-not change the decision rule; it is stated rather than implied. Nothing in this
-document claims anything about code on this corpus, because there is none in it.
+**What the corpus costs in resolving power: nothing in updates, 47.2 % of the
+visible text, and two ways the margin can weaken.** No update is given up to fit the
+corpus — the requirement is 6.64 % of what is available — so 380 and 598 stand, the
+1.5738 ratio stands and the 0.0075 % residual stands. What the 768 vocabulary costs
+is text: a 1,024-token context covers 2,238 bytes instead of 4,237, and a seed's
+9,799,680 tokens are 21.4 MB rather than 40.5 MB. Two separate things follow, and
+they are not the same thing:
+
+- **The seed sd** (0.0167 bits/byte, §6's prior) is a spread over *initialisation*,
+  because the six seeds share one hashed batch list; it is not a text-sampling term
+  and cutting bytes per seed does not mechanically move it. I expect it to move
+  little, and that expectation is registered here before the run rather than after.
+- **The shared text-sampling error** does grow, roughly with the inverse square root
+  of the bytes scored per seed — and it cancels in a paired delta on identical
+  held-out bytes, which is the design's protection, not the seed count's.
+
+**The pre-registered bound.** With six seeds, t(0.975, 5) = 2.5706 and a half-width
+of `2.5706 · sd / √6`:
+
+| seed sd (bits/byte) | 95 % half-width on the mean | what the rule returns for a true effect at the 0.02 margin |
+|---:|---:|---|
+| 0.0167 (§6's prior) | 0.01757 | decided |
+| 0.0180 | 0.01889 | decided |
+| **0.0191** | **0.02000** | **the margin itself is at the interval's edge** |
+| 0.0200 | 0.02099 | inconclusive — the bar has silently risen to 0.021 |
+| 0.0220 | 0.02309 | inconclusive — bar 0.023 |
+
+So the 0.02 margin stays decidable only while the seed sd remains under **0.0191**,
+which is **14.3 % of headroom** above the prior. Past it the rule does not become
+wrong; it returns `inconclusive` for an effect exactly at the margin it declares,
+and the honest remedy is a larger budget — a data decision, not mine and not this
+document's — rather than a wider margin.
+
+Two mixture caveats survive from the earlier revision and are carried, not
+resolved: §6's prior was measured on a fixture that was 50 % code, so it is an
+ESTIMATE carried across a mixture change; and nothing in this document claims
+anything about code on this corpus, because there is none in it.
 
 **The checkpoint the AR arm must be: the one at update 598.** Not 380 — at 380 the
 AR arm would have spent only 64 % of its FLOP budget and "matched compute" would
@@ -590,10 +655,12 @@ synthetic-fixture cell. Without the flag the harness runs v1 exactly as before, 
   budget from the instantiated models, compares them to `FROZEN['v2']`, and refuses
   the run on any drift. A config the harness reads but `FROZEN` does not pin is a
   config that can drift between this document and the run.
-- **The hashes.** `FROZEN['v2']`'s three hash fields are `None`, as §9's data
-  precondition says. `check_protocol` labels such a run `frozen-at-session`: the
-  observed tokenizer and manifest hashes are recorded before the first optimisation
-  step, and once a pin exists a different bundle is refused.
+- **The hashes.** `FROZEN['v2']`'s three hash fields are **filled** from the packed
+  bundle recorded at `.verify/training-v1-v2-bundle` — tokenizer `c0e723b6…`, bundle
+  manifest `ce05d6e0…`, and both packed shard `sha256`s — so `check_protocol` refuses
+  a different bundle rather than freezing hashes at the session. (They were left
+  `None` while no bundle existed, and `check_protocol` labelled such a run
+  `frozen-at-session`; that state is now unreachable.)
 - **The update budget.** 16,384 consumed tokens per update is passed to the loader as
   16 sequences, not as two accumulated micro-batches of 8. For equal-length
   sequences and a mean-token loss those are the same gradient; the record states
@@ -728,9 +795,10 @@ prints, so the parameter formula is pinned to measurement.
 | 9.446 / 31.225 MFLOP AR attention and per processed (corrected from 9.732 / 31.511) | DERIVED (ESTIMATE model) | §3.2, `python3 scripts/flop_accounting_v2.py --verify` |
 | 4.58× width, 25,640,560 inference-matched AR parameters, 1.54M tokens/seed, 0.060 tokens per parameter (corrected from 22,918,099 / 1.82M / 0.079) | DERIVED (ESTIMATE model) | `inference_matched_arm`, asserted by `--verify` |
 | v2 arm pins: 3,630,360 / 3,629,760 parameters, 380 / 598 updates, ratio 1.5738, six seeds | DERIVED, asserted against the instantiated models | `scripts/learning_comparison.py::check_v2_arms` |
-| 77,941,965 unique train and 1,671,225 validation tokens; `code` absent | MEASURED | `.verify/training-v1-corpus/manifest.json`, `.verify/training-v1-corpus/README.md` |
+| 147,538,922 unique train and 3,174,853 validation tokens at 768; 2.1860 bytes/token; `code` absent | MEASURED | `.verify/training-v1-v2-bundle/manifest.json`, `.verify/training-v1-corpus/README.md` |
+| 77,941,965 / 1,671,225 tokens and 4.1380 bytes/token at 32k (same bytes) | MEASURED | `.verify/training-v1-corpus/manifest.json` |
 | mixture `{'web': 7, 'math': 3}`, renormalised from `{'code': 10, 'web': 7, 'math': 3}` | DERIVED | §8.1, `scripts/build_training_mix.py::WEIGHTS`, pinned in `FROZEN['v2']['mixture']` |
-| 9,797,632 unique tokens per seed = 12.57 % of the corpus; 957 + 24 whole cycles; 6,591 mixable | DERIVED | §8.1, asserted by `check_v2_corpus` |
+| 9,797,632 unique tokens per seed = 21,417,871 bytes = 6.64 % of the corpus; 957 + 24 whole cycles; 13,095 mixable; 2,238 bytes per context | DERIVED | §8.1, asserted by `check_v2_corpus` |
 
 Nothing in this document changes a recorded number, a frozen bar or a threshold from
 v1: the 0.02 margin, the 0.10 floor margin, the 1 % parameter tolerance and the 10 %
