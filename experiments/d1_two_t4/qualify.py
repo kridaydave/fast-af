@@ -75,6 +75,11 @@ THROUGHPUT_CANDIDATES = (
     # workload, not this one faster; its rate is never a throughput result.
     {'name': 'prebuilt-repeated', 'staging': 'prebuilt', 'compile': False,
      'allocator': None, 'profile': False, 'candidate': False})
+# The batch this session runs, fixed before dispatch. `prefetch` is not in it: it
+# measured a zero (+18.48 processed/s, +0.36% of wall, stage 0.0584 s against
+# 0.0259 s) and is not tuned further. `prebuilt-repeated` is not in it: it is a
+# control for a question this batch does not ask.
+THROUGHPUT_BATCH = ('compiled',)
 # The baseline the candidates are compared against: today's shipped path.
 BASELINE_CANDIDATE = 'guard'
 BASELINE_SPEC = {'name': 'guard', 'staging': 'guarded', 'compile': False, 'allocator': None,
@@ -82,7 +87,13 @@ BASELINE_SPEC = {'name': 'guard', 'staging': 'guarded', 'compile': False, 'alloc
 # The gate verdict stays on the shipped training path until a candidate is
 # measured and promoted; every candidate still reports its own verdict.
 DEFAULT_CANDIDATE = 'guard'
-PHASE_CAPS = {'hardware': 60, 'screen': 100, 'resume': 480, 'throughput': 300}
+PHASE_CAPS = {'hardware': 60, 'screen': 100, 'resume': 480, 'throughput': 300,
+              # Its own cap, stated before the run: a compiling candidate pays
+              # Inductor here, through the FX graph cache, instead of inside the
+              # throughput cap that also covers load, warmup and three windows.
+              # Not extended mid-run: a compile that does not finish records
+              # NOT_TRIED_BUDGET.
+              'compile': 420}
 RESUME_STEPS, RESUME_WARMUP, RESUME_KILL_AFTER, RESUME_CHECKPOINT_EVERY = 6, 2, 4, 3
 SCREEN_UPDATES = 2
 
@@ -590,7 +601,8 @@ def measure_candidates(out, phases, bundle, micro, backend, world_size, started,
                        total_memory):
     """Time each pure-overhead candidate with the frozen recipe, in its own process."""
     candidates, baseline = [], None
-    for spec in (BASELINE_SPEC, *THROUGHPUT_CANDIDATES):
+    batch = tuple(spec for spec in THROUGHPUT_CANDIDATES if spec['name'] in THROUGHPUT_BATCH)
+    for spec in (BASELINE_SPEC, *batch):
         path = out/f"throughput-{spec['name']}.json"
         path.unlink(missing_ok=True)
         profile = out/f"profile-{spec['name']}.txt" if spec['profile'] else None
@@ -601,22 +613,58 @@ def measure_candidates(out, phases, bundle, micro, backend, world_size, started,
                      '--window-updates', '2', '--staging', spec['staging'],
                      '--wall-cap', str(PHASE_CAPS['throughput'] - 30), world_size=world_size)
         if spec.get('compile'):
+            # Pay the compile in its own bounded phase first, under the FX graph
+            # cache, so the timed process starts on a warm cache and the throughput
+            # cap is spent on windows rather than on Inductor.
+            compile_path = out/f"compile-{spec['name']}.json"
+            compile_path.unlink(missing_ok=True)
+            compile_argv = child(SOURCE/'scripts'/'benchmark_d1_parallel.py',
+                                 '--bundle', str(bundle), '--out', str(compile_path),
+                                 '--world-size', str(world_size), '--micro', str(micro),
+                                 '--backend', backend, '--fused', '--supervision',
+                                 'all-blocks', '--staging', 'guarded', '--compile-only',
+                                 '--compile-mode', spec.get('compile_mode', 'default'),
+                                 world_size=world_size)
+            compile_env = {'TORCHINDUCTOR_FX_GRAPH_CACHE': '1'}
+            compile_code = phase(out, phases, f"compile-{spec['name']}", compile_argv,
+                                 PHASE_CAPS['compile'], started, required=False,
+                                 job_cap=job_cap, extra_env=compile_env)
+            if compile_code != 0:
+                candidates.append({'name': spec['name'], 'staging': spec['staging'],
+                                   'allocator': spec['allocator'], 'compile': True,
+                                   'status': ('NOT_TRIED_BUDGET' if compile_code == 125
+                                              else 'COMPILE_FAILED'),
+                                   'exit_code': compile_code,
+                                   'reason': ('the compile phase did not finish inside its '
+                                              '420 s budget; the throughput cap was not '
+                                              'extended')})
+                (out/'candidates.json').write_text(json.dumps(candidates, indent=2) + '\n')
+                continue
             argv += ['--compile', '--compile-mode', spec.get('compile_mode', 'default')]
         if profile is not None:
             argv += ['--profile', str(profile)]
         code = phase(out, phases, f"throughput-{spec['name']}", argv,
                      PHASE_CAPS['throughput'], started, required=False, job_cap=job_cap,
-                     extra_env=({'PYTORCH_CUDA_ALLOC_CONF': spec['allocator']}
-                                if spec['allocator'] else None))
+                     extra_env={**({'PYTORCH_CUDA_ALLOC_CONF': spec['allocator']}
+                                   if spec['allocator'] else {}),
+                                **({'TORCHINDUCTOR_FX_GRAPH_CACHE': '1'}
+                                   if spec.get('compile') else {})} or None)
         if code != 0 or not path.exists():
             candidates.append({'name': spec['name'], 'staging': spec['staging'],
                                'allocator': spec['allocator'],
                                'status': 'NOT_TRIED_BUDGET' if code == 125 else 'FAIL',
                                'exit_code': code})
             continue
-        row = summarize_candidate(spec, json.loads(path.read_text()), total_memory, baseline)
+        benchmark = json.loads(path.read_text())
+        row = summarize_candidate(spec, benchmark, total_memory, baseline)
+        row['profile_status'] = benchmark.get('profile_status')
         if profile is not None and profile.exists():
             row['profile_path'] = profile.name
+        compile_report = out/f"compile-{spec['name']}.json"
+        if compile_report.exists():
+            report = json.loads(compile_report.read_text())
+            row['compile_wrap_seconds'] = report.get('wrap_seconds')
+            row['compile_first_update_seconds'] = report.get('first_update_seconds')
         if spec['name'] == BASELINE_CANDIDATE:
             baseline = row['processed_input_tokens_per_second']
         candidates.append(row)

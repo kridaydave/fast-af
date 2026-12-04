@@ -179,11 +179,79 @@ def measure(d, bundle, output, micro, backend, fused, mode, warmup, window_updat
         # takes the VM mid-profile cannot cost the record its result.
         Path(output).write_text(json.dumps(result, indent=2) + '\n')
     if profile is not None and d.rank == 0:
-        # After the windows: the profile never warms or times the record.
-        result['profile'] = profile_update(d, model, parallel, cfg, loader, generator,
-                                           device, profile)
+        # After the windows, so it never warms or times the record, and never able
+        # to void it: a diagnostic that fails is reported beside a measurement that
+        # stands, because a phase whose numbers landed is not a failed phase.
+        try:
+            result['profile'] = profile_update(d, model, parallel, cfg, loader, generator,
+                                               device, profile)
+            result['profile_status'] = 'PASS'
+        except BaseException as error:
+            result['profile_status'] = f'{type(error).__name__}: {error}'[:500]
         Path(output).write_text(json.dumps(result, indent=2) + '\n')
     return result
+
+
+def compile_only(d, bundle, output, micro, backend, fused, mode, supervision,
+                 compile_mode='default'):
+    """Pay Inductor's compilation once, outside any throughput budget.
+
+    Builds the model exactly as the probe does, compiles it, and runs one full
+    update so every graph the timed windows will use is compiled and cached. The
+    throughput phase then starts on a warm Inductor cache instead of spending its
+    own cap on a first compile. This phase measures compile time; it is not a
+    throughput measurement and reports none.
+    """
+    device = d.device
+    manifest = load_manifest(bundle, verify_hashes=True)
+    if manifest['seq_len'] != 1024 or bundle_vocab(bundle) != 32000:
+        raise ValueError('probe requires context 1024 and the 32000-token vocabulary')
+    if torch.cuda.get_device_name(device) != 'Tesla T4' or torch.cuda.get_device_capability(device) != (7, 5):
+        raise ValueError('probe requires actual Tesla T4 / SM75 hardware')
+    torch.set_num_threads(1)
+    torch.manual_seed(73)
+    torch.cuda.manual_seed_all(73)
+    cfg = TrainConfig(bundle=str(bundle), out='unused', profile='d1', mask_mode='blockwise',
+                      gdn_backend=backend, fused_optimizer=fused, world_size=d.world_size,
+                      d1_supervision=supervision, staging='guarded',
+                      torch_compile=True, compile_mode=compile_mode,
+                      device='cuda', amp=True, amp_init_scale=8, batch_size=micro,
+                      grad_accum=64 // micro)
+    model = build_model(cfg, 32000, 1024).to(device).train()
+    begin = time.monotonic()
+    model = torch.compile(model, mode=compile_mode)
+    wrapped_at = time.monotonic()
+    parallel = d.wrap(model)
+    optimizer = build_optimizer(model, cfg)
+    scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lambda _: 1.0)
+    scaler = torch.amp.GradScaler('cuda', init_scale=8)
+    loader = ShardLoader(bundle, batch_size=micro, seed=17, vocab=32000)
+    generator = torch.Generator(device=device).manual_seed(1001)
+    staged = stage_update(cfg, loader, generator, staging='guarded', device=device)
+    optimizer.zero_grad(set_to_none=True)
+    loss_sum = torch.zeros((), device=device)
+    for index, (inputs, targets, mask, count) in enumerate(staged.micro):
+        with d.sync_context(parallel, index == len(staged.micro) - 1):
+            with torch.autocast('cuda', dtype=torch.float16):
+                loss = model_masked_loss(model, inputs, targets, mask,
+                                         clean_inputs=targets if supervision == 'all-blocks' else None)
+            (loss.float() * count / staged.scored).backward()
+        loss_sum += (loss.float() * count).detach()
+    optimizer_step(model, optimizer, scheduler, scaler, 1.0)
+    torch.cuda.synchronize(device)
+    warm = time.monotonic() - wrapped_at
+    report = {'status': 'PASS', 'phase': 'compile', 'gpu': torch.cuda.get_device_name(device),
+              'torch': torch.__version__, 'cuda': torch.version.cuda,
+              'compile_mode': compile_mode, 'wrap_seconds': wrapped_at - begin,
+              'first_update_seconds': warm, 'micro_batch': micro,
+              'global_micro': micro, 'global_batch': 64,
+              'peak_allocated_bytes_per_device': torch.cuda.max_memory_allocated(device),
+              'peak_reserved_bytes_per_device': torch.cuda.max_memory_reserved(device),
+              'note': ('compile time only; this phase reports no throughput and its '
+                       'first update is untimed by construction')}
+    if d.rank == 0:
+        Path(output).write_text(json.dumps(report, indent=2) + '\n')
+    return report
 
 
 def profile_update(d, model, parallel, cfg, loader, generator, device, output, rows=25):
@@ -234,7 +302,18 @@ def main():
     p.add_argument('--compile', action='store_true')
     p.add_argument('--compile-mode', choices=('default', 'max-autotune'), default='default')
     p.add_argument('--profile', type=Path)
+    p.add_argument('--compile-only', action='store_true',
+                   help='pay compilation outside a throughput budget; reports no throughput')
     a = p.parse_args()
+    if a.compile_only:
+        with d1_training_execution(a.supervision, 'cuda'):
+            d = DistributedTraining(a.world_size, 'cuda')
+            try:
+                compile_only(d, a.bundle, a.out, a.micro, a.backend, a.fused, a.mode,
+                             a.supervision, a.compile_mode)
+            finally:
+                d.close()
+        return
     run(a.bundle, a.out, a.world_size, a.micro, a.backend, a.fused, a.mode,
         a.warmup, a.window_updates, a.windows, a.wall_cap, a.supervision,
         a.staging, a.profile, a.compile, a.compile_mode)
