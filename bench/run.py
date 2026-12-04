@@ -16,6 +16,7 @@ from .backends import (TransformersBackend, DllmBackend, Generation,
                        load_smoldlm)
 from .humaneval import (DEFAULT_HUMANEVAL_N, EVAL_MODES, MAX_HUMANEVAL,
                         build_protocol, run_humaneval)
+from .results import check_generation_rows, sha256_text
 
 # Prompts for the speed harness: coding-style, batch 1, out_len tokens each.
 _SPEED_PROMPTS = [
@@ -314,6 +315,10 @@ def run_model(m: dict, common: dict) -> dict:
         "config": dict(m),
         "seed": seed,
         "git_sha": _git("rev-parse", "HEAD"),
+        # the row names the prompt it decoded and hashes it, so a recorded
+        # sample can be tied to its prompt later (docs/RESULTS_SCHEMA.md)
+        "prompt": prompt,
+        "prompt_sha256": sha256_text(prompt),
         "speed": speed,
     }
     if eval_spec is not None:
@@ -379,6 +384,8 @@ def run(config_path: str, output_path: str | None = None,
                    "provenance": provenance,
                    "common": common, "results": results,
                    "comparisons": _comparisons(results)}
+            # refuse to persist a row that could not be audited later
+            check_generation_rows(out)
             temp = target.with_name(target.name + ".part")
             try:
                 temp.write_text(yaml.safe_dump(out, sort_keys=False))
