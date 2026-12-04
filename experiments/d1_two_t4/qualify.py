@@ -672,6 +672,28 @@ def measure_candidates(out, phases, bundle, micro, backend, world_size, started,
     return candidates
 
 
+def verdict_from(chosen, resume):
+    """The gate verdict and its numbers, read off the measured candidate's own row.
+
+    The peak-margin flag sits on the candidate row beside the memory figures it
+    judges, never inside the timing summary the row carries under 'throughput'.
+    """
+    if not chosen['peak_margin_ok']:
+        raise RuntimeError('throughput peak allocation exceeds the 85% device-memory margin')
+    throughput = chosen['throughput']
+    status = ('PASS' if throughput['band'] != 'BELOW_STOP_THRESHOLD'
+              else 'REJECT_BELOW_STOP_THRESHOLD')
+    verdict = {
+        'status': status,
+        'processed_tokens_per_second': throughput['processed_tokens_per_second'],
+        'pooling': throughput['pooling'], 'bands': throughput['bands'],
+        'band': throughput['band'],
+        'resume_exact': resume['status'] == 'PASS',
+        'note': ('short bounded screen, not production P0; quality, long-run AMP '
+                 'stability and full-corpus validation remain UNMEASURED')}
+    return status, throughput, verdict
+
+
 def run(bundle, out, world_size=1, backend=None, job_cap=JOB_CAP_SECONDS,
         attempt_cap=1200):
     out = Path(out)
@@ -778,20 +800,8 @@ def run(bundle, out, world_size=1, backend=None, job_cap=JOB_CAP_SECONDS,
         if chosen is None or chosen.get('status') != 'PASS':
             reason = (chosen or {}).get('status', 'NOT_RUN')
             raise RuntimeError(f'the default candidate {DEFAULT_CANDIDATE} did not measure: {reason}')
-        throughput = chosen['throughput']
-        if not throughput['peak_margin_ok']:
-            raise RuntimeError('throughput peak allocation exceeds the 85% device-memory margin')
+        result['status'], throughput, result['verdict'] = verdict_from(chosen, resume)
         result['throughput'] = throughput
-        result['status'] = ('PASS' if throughput['band'] != 'BELOW_STOP_THRESHOLD'
-                            else 'REJECT_BELOW_STOP_THRESHOLD')
-        result['verdict'] = {
-            'status': result['status'],
-            'processed_tokens_per_second': throughput['processed_tokens_per_second'],
-            'pooling': throughput['pooling'], 'bands': throughput['bands'],
-            'band': throughput['band'],
-            'resume_exact': resume['status'] == 'PASS',
-            'note': ('short bounded screen, not production P0; quality, long-run AMP '
-                     'stability and full-corpus validation remain UNMEASURED')}
         result['metrics'] = {
             'selected_micro_batch': micro, 'grad_accum': grad_accum,
             'processed_input_tokens_per_second':
@@ -839,6 +849,8 @@ def run(bundle, out, world_size=1, backend=None, job_cap=JOB_CAP_SECONDS,
             for path in sorted(out.rglob('*')):
                 if path.is_file() and path.suffix in ('.json', '.log', '.txt'):
                     archive.write(path, str(path.relative_to(out)))
+        print('VERDICT:', json.dumps(result.get('verdict'), sort_keys=True), flush=True)
+        print('METRICS:', json.dumps(result.get('metrics'), sort_keys=True), flush=True)
         print('EVIDENCE:', evidence, flush=True)
     return result
 
