@@ -82,11 +82,20 @@ FROZEN = {
     'v2': {
         'protocol_version': 'learning-comparison-v2',
         'doc': 'docs/LEARNING_COMPARISON_V2.md',
-        # Empty here by design: the training-v1 bundle is not on this device, so the
-        # session fills these three at freeze time, before any optimisation step.
-        'tokenizer_sha256': None,
-        'fixture_manifest_sha256': None,
-        'shard_sha256s': None,
+        # Filled from the packed bundle recorded at
+        # .verify/training-v1-v2-bundle/manifest.json (768-entry tokenizer, 957/24
+        # cycles). They were left None while no bundle existed; now that one does,
+        # check_protocol refuses a different bundle instead of freezing hashes at the
+        # session, so a swapped bundle cannot be described as this cell.
+        'tokenizer_sha256':
+            'c0e723b6e411f39b55efeee5ea32a5101eccd5d034538e16638179c99db8cd95',
+        'fixture_manifest_sha256':
+            'ce05d6e04c876897abcc00d1ea7cc5bf1f76211ef01f45068ac56fdcf8d66434',
+        'shard_sha256s': {
+            'train/train-00000.bin':
+                '151e176e4b7b76f3161fe06adf76609de7a80d6e8f176e87e41d96d183af9170',
+            'validation/validation-00000.bin':
+                'b2191365d62acd630559c75d7a04199e394471125e1afbd3938860a27ab57ff1'},
         'context': 1024,
         'vocab_size': 768,
         'block_size': 32,
@@ -110,17 +119,26 @@ FROZEN = {
         'mixture': {'weights': {'web': 7, 'math': 3}, 'absent_buckets': ('code',),
                     'renormalised_from': {'code': 10, 'web': 7, 'math': 3}},
         'corpus': {
-            'record': '.verify/training-v1-corpus/manifest.json',
-            'unique_tokens': {'train': {'web': 47_246_220, 'math': 30_695_745},
-                              'validation': {'web': 1_106_871, 'math': 564_354}},
+            # The 768-entry bundle the arms are actually built for. The 32k record at
+            # .verify/training-v1-corpus measured the same files at 4.1380 bytes/token
+            # (77,941,965 train tokens); the 768 tokenizer re-encodes identical bytes at
+            # 2.1860, so the token counts move and the byte totals do not.
+            'record': '.verify/training-v1-v2-bundle/manifest.json',
+            'tokenizer_sha256':
+                'c0e723b6e411f39b55efeee5ea32a5101eccd5d034538e16638179c99db8cd95',
+            'unique_tokens': {'train': {'web': 93_868_936, 'math': 53_669_986},
+                              'validation': {'web': 2_187_055, 'math': 987_798}},
+            'utf8_bytes': {'train': 322_523_817, 'validation': 6_963_370},
+            'bytes_per_token': {'train': 2.186025, 'validation': 2.193289},
+            'bytes_per_token_32k': {'train': 4.138009, 'validation': 4.166598},
             'required_unique_tokens': 9_797_632,       # DERIVED: 598 x 16,384
-            'required_fraction_of_unique_train': 0.125704195423,
+            'required_fraction_of_unique_train': 0.066407100000,
             'train_cycles': 957,                       # DERIVED: ceil(9,797,632 / 10,240)
             'train_budget_tokens': 9_799_680,          # 957 whole 10-sequence cycles
             'validation_cycles': 24,                   # DERIVED: 240 contexts, exact
             'validation_budget_tokens': 245_760,
-            'mixable_cycles': 6_591,                   # DERIVED: web binds availability
-            'mixable_tokens': 67_491_840,
+            'mixable_cycles': 13_095,                  # DERIVED: web binds availability
+            'mixable_tokens': 134_092_800,
             'epochs': 0,                               # no repetition, ever
         },
         'flops_per_consumed_token': {'d1': 49_094_000.0, 'ar': 31_194_000.0},
@@ -416,6 +434,8 @@ def check_v2_corpus(frozen, d1_updates: int, ar_updates: int) -> dict:
     validation_cycles = -(-v2['validation_contexts'] * v2['context']
                           // (cycle_sequences * v2['context']))
     fraction = needed / unique_train
+    train_bytes = corpus['utf8_bytes']['train']
+    bytes_per_token = train_bytes / unique_train
     checks = {
         'mixture_weights': dict(weights), 'absent_buckets': list(mixture['absent_buckets']),
         'consumed_tokens_per_update': per_update,
@@ -423,6 +443,13 @@ def check_v2_corpus(frozen, d1_updates: int, ar_updates: int) -> dict:
         'ar_processed_tokens': ar_updates * per_update,
         'required_unique_tokens': needed, 'unique_train_tokens': unique_train,
         'required_fraction_of_unique_train': fraction,
+        # Bytes, because bits/byte is the measure and a token count alone cannot say
+        # how much text a step budget buys: the 768 tokenizer doubled the tokens for
+        # the same bytes, so the fraction moved without the corpus changing size.
+        'bytes_per_token': bytes_per_token,
+        'consumed_bytes_per_seed': needed * bytes_per_token,
+        'consumed_fraction_of_train_bytes': needed * bytes_per_token / train_bytes,
+        'context_bytes': v2['context'] * bytes_per_token,
         'train_cycles': cycles, 'train_budget_tokens': cycles * cycle_sequences * v2['context'],
         'validation_cycles': validation_cycles,
         'validation_budget_tokens': validation_cycles * cycle_sequences * v2['context'],
@@ -445,6 +472,14 @@ def check_v2_corpus(frozen, d1_updates: int, ar_updates: int) -> dict:
         raise ValueError(f'v2 corpus drift: the requirement is {fraction:.6%} of the '
                          f"corpus against the frozen "
                          f"{corpus['required_fraction_of_unique_train']:.6%}")
+    for split in ('train', 'validation'):
+        pinned = corpus['bytes_per_token'][split]
+        observed = corpus['utf8_bytes'][split] / sum(corpus['unique_tokens'][split].values())
+        if abs(observed / pinned - 1.0) > 1e-5:
+            raise ValueError(
+                f'v2 corpus drift: {split} is {observed:.4f} bytes per token against the '
+                f'frozen {pinned:.4f}; a different tokenizer was measured or the pins '
+                'belong to a different vocabulary')
     if needed > unique_train:
         raise ValueError(
             f'the recorded corpus holds {unique_train:,} unique train tokens and one seed '
@@ -833,11 +868,12 @@ def resolve_frozen(bundle, protocol: str = 'v1') -> tuple[dict, dict]:
 def check_protocol(bundle, allow_unfrozen: bool, protocol: str = 'v1') -> dict:
     """Refuse anything but the frozen tokenizer and manifest.
 
-    v1 pins hashes measured at design time. v2 runs on the training-v1 bundle, whose
-    hashes this repository does not hold on the device, so the document freezes them
-    *at the session, before any optimisation step*: an empty pin records the observed
-    hashes as `frozen-at-session`, and once a pin exists a different bundle is
-    refused. An exploratory run is labelled, never fatal.
+    v1 pins hashes measured at design time. v2 pins the packed training-v1 bundle
+    recorded at .verify/training-v1-v2-bundle, and refuses a different one. The
+    empty-pin path stays for a rebuild that has no record yet: an empty pin records
+    the observed hashes as `frozen-at-session` instead of refusing, so the first run
+    on a new bundle is labelled rather than fatal, and once a pin exists that bundle
+    is the only one this cell accepts.
     """
     tokenizer = filehash(Path(bundle) / 'tokenizer.json')
     manifest = filehash(Path(bundle) / 'manifest.json')

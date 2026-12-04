@@ -366,8 +366,13 @@ def test_v2_corpus_pin_holds_the_requirement_and_the_builder_agrees():
     # The AR arm's own budget binds: it consumes more unique tokens for the same FLOPs.
     assert checks['d1_processed_tokens'] == 6_225_920
     assert checks['required_unique_tokens'] == checks['ar_processed_tokens'] == 9_797_632
-    assert checks['unique_train_tokens'] == 77_941_965
-    assert checks['required_fraction_of_unique_train'] < 0.13
+    # The 768-entry vocabulary the arms are built for, not the 32k the corpus was
+    # first measured with: same bytes, twice the tokens.
+    assert checks['unique_train_tokens'] == 147_538_922
+    assert round(checks['bytes_per_token'], 4) == 2.1860
+    assert checks['consumed_bytes_per_seed'] == pytest.approx(21_417_871, abs=1)
+    assert round(checks['context_bytes'], 1) == 2238.5
+    assert 0.066 < checks['required_fraction_of_unique_train'] < 0.067
     assert checks['train_cycles'] == 957
     assert checks['train_budget_tokens'] >= checks['required_unique_tokens']
     assert checks['validation_cycles'] == 24 and checks['epochs'] == 0
@@ -385,6 +390,9 @@ def test_v2_corpus_refuses_a_corpus_that_cannot_hold_one_seed(monkeypatch):
     corpus = FROZEN['v2']['corpus']
     for bucket, tokens in (('web', 5_000_000), ('math', 3_000_000)):
         monkeypatch.setitem(corpus['unique_tokens']['train'], bucket, tokens)
+    # Keep bytes per token consistent so the byte rule is not the one that fires:
+    # 8,000,000 tokens at the frozen 2.1860 is 17,488,200 bytes.
+    monkeypatch.setitem(corpus['utf8_bytes'], 'train', 17_488_200)
     monkeypatch.setitem(corpus, 'required_fraction_of_unique_train', 9_797_632 / 8_000_000)
     monkeypatch.setitem(corpus, 'mixable_cycles', 697)
     with pytest.raises(ValueError, match='would repeat tokens'):
