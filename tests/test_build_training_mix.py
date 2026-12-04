@@ -9,12 +9,21 @@ from scripts.train_tokenizer import train
 from scripts.build_training_mix import build
 
 
-def fixture(tmp_path,buckets=('web','math'),documents=4):
+def fixture(tmp_path,buckets=('web','math'),documents=4,evidence=False):
     data=tmp_path/'prepared';data.mkdir()
     for split in ('train','validation'):
         rows=[{'text':f'{split} {bucket} document {i} '+('some ordinary Unicode λ text ' * 4),'bucket':bucket,'source':{'fixture':True}} for bucket in buckets for i in range(documents)]
         (data/f'{split}.jsonl').write_text(''.join(json.dumps(r)+'\n' for r in rows))
-    write_manifest(data/'manifest.json',{'schema':'prepared-corpus/v1','smoke_only':False,'benchmarks':{'human_eval':{'records':164},'mbpp':{'records':974}},'outputs':{s:{'sha256':filehash(data/f'{s}.jsonl')} for s in ('train','validation')}})
+    meta={'schema':'prepared-corpus/v1','smoke_only':False,'benchmarks':{'human_eval':{'records':164},'mbpp':{'records':974}},'outputs':{s:{'sha256':filehash(data/f'{s}.jsonl')} for s in ('train','validation')}}
+    if evidence:
+        raw=tmp_path/'raw';raw.mkdir()
+        (raw/'SOURCE_README.md').write_text('card\n')
+        write_manifest(raw/'export.json',{'schema':'source-export/v1',
+                                         'source':{'bucket':'web'},
+                                         'source_card_sha256':filehash(raw/'SOURCE_README.md')})
+        meta['sources']=[{'bucket':'web','export_manifest':'raw/export.json',
+                          'export_manifest_sha256':filehash(raw/'export.json')}]
+    write_manifest(data/'manifest.json',meta)
     tokens=tmp_path/'tokenizer'
     train([data/'train.jsonl'],tokens,vocab_size=261,prepared=data/'manifest.json')
     return data,tokens
@@ -128,3 +137,16 @@ def test_feasibility_suite_is_held_out_of_every_packing_input(tmp_path):
                       "license": "MIT", "source_file": "web.jsonl"}]}))
     with pytest.raises(ValueError, match="held-out feasibility"):
         prepare(manifest, tmp_path / "prepared-out", smoke=True)
+
+
+def test_source_evidence_resolves_beside_the_prepared_corpus(tmp_path):
+    # Source export paths are recorded relative to the source config beside the
+    # prepared directory, so the build must not depend on the process's cwd.
+    data,tokens=fixture(tmp_path,evidence=True)
+    build(data,tokens,tmp_path/'bundle',train_tokens=160,validation_tokens=160,seq_len=8)
+    manifest=json.loads((tmp_path/'bundle/manifest.json').read_text())
+    raw=tmp_path/'raw'
+    assert manifest['source_evidence']==[
+        {'path':'source-provenance/0-web-export.json','sha256':filehash(raw/'export.json')},
+        {'path':'source-provenance/0-web-README.md','sha256':filehash(raw/'SOURCE_README.md')}]
+    assert filehash(tmp_path/'bundle/source-provenance/0-web-export.json')==filehash(raw/'export.json')
