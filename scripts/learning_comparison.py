@@ -445,19 +445,51 @@ def evaluate(arm, model, units, frozen, byte_table, microbatch: int = 64) -> dic
     return {'bench_units': int(units.shape[0]), 'scored_tokens': int(keep.sum()),
             'scored_bytes': float(nbytes.sum()), 'nll_nats': float(nll.sum()),
             'bits_per_byte': bits_per_byte(float(nll.sum()), float(nbytes.sum())),
-            'unit_bits_per_byte': (nll / (math.log(2) * nbytes)).tolist()}
+            'unit_bits_per_byte': (nll / (math.log(2) * nbytes)).tolist(),
+            'unit_nll_nats': nll.tolist(), 'unit_bytes': nbytes.tolist()}
 
 
-def paired_bootstrap(deltas: np.ndarray, iterations: int, seed: int) -> dict:
+def delta_on(ar_eval, d1_eval, index=None) -> float:
+    """BPB(AR) - BPB(D1) on one set of held-out units: the reported quantity.
+
+    With per-unit NLL and byte counts this is a ratio of sums, so on the full set
+    it equals the difference of the arms' aggregate BPB exactly. Per-unit BPB
+    deltas are byte-weighted differently and are only a fallback for older
+    records, where the estimator is named in the output.
+    """
+    if 'unit_nll_nats' in ar_eval and 'unit_nll_nats' in d1_eval:
+        ar_nll = np.asarray(ar_eval['unit_nll_nats'], dtype=np.float64)
+        d1_nll = np.asarray(d1_eval['unit_nll_nats'], dtype=np.float64)
+        nbytes = np.asarray(ar_eval['unit_bytes'], dtype=np.float64)
+        if index is not None:
+            ar_nll, d1_nll, nbytes = ar_nll[index], d1_nll[index], nbytes[index]
+        return bits_per_byte(float(ar_nll.sum()), float(nbytes.sum())) - \
+            bits_per_byte(float(d1_nll.sum()), float(nbytes.sum()))
+    ar_unit = np.asarray(ar_eval['unit_bits_per_byte'], dtype=np.float64)
+    d1_unit = np.asarray(d1_eval['unit_bits_per_byte'], dtype=np.float64)
+    if index is not None:
+        ar_unit, d1_unit = ar_unit[index], d1_unit[index]
+    return float((ar_unit - d1_unit).mean())
+
+
+def paired_bootstrap(ar_eval, d1_eval, iterations: int, seed: int) -> dict:
+    """Resample held-out units and recompute the SAME delta, so the CI brackets it."""
+    point = delta_on(ar_eval, d1_eval)
     rng = np.random.default_rng(seed)
+    count = len(ar_eval['unit_bits_per_byte'])
     means = np.empty(iterations)
-    count = len(deltas)
     for index in range(iterations):
-        draw = rng.integers(0, count, count)
-        means[index] = deltas[draw].mean()
+        means[index] = delta_on(ar_eval, d1_eval, rng.integers(0, count, count))
     low, high = np.percentile(means, [2.5, 97.5])
-    return {'mean': float(deltas.mean()), 'ci95': [float(low), float(high)],
-            'iterations': iterations, 'units': count}
+    if not low <= point <= high:
+        raise ValueError(f'bootstrap CI {low:.6f}..{high:.6f} does not bracket the '
+                         f'reported delta {point:.6f}; refusing to report')
+    estimator = ('ratio-of-sums on per-unit NLL and bytes (equals the difference of '
+                 'aggregate BPB)' if 'unit_nll_nats' in ar_eval
+                 else 'mean of per-unit BPB deltas (byte-weighting differs slightly from '
+                      'the aggregate difference; older record)')
+    return {'mean': point, 'ci95': [float(low), float(high)],
+            'iterations': iterations, 'units': count, 'estimator': estimator}
 
 
 # ---------------------------------------------------------------- accounting
@@ -649,6 +681,7 @@ def run(bundle, out, *, allow_unfrozen=False, threads=1, seeds=None, steps=None,
 
 
 def summarize(results, seeds, floor) -> dict:
+    """The only place a verdict is formed. Every row names the budget actually run."""
     margin = FROZEN['decision_margin_bpb']
     floor_margin = FROZEN['learning_floor_margin_bpb']
     floor_bpb = floor['bits_per_byte']
@@ -660,12 +693,12 @@ def summarize(results, seeds, floor) -> dict:
         d1 = next(r for r in results if r['arm'] == 'd1' and r['seed'] == seed)
         ar = next(r for r in results if r['arm'] == 'ar' and r['seed'] == seed
                   and r['match'] == 'consumed')
-        deltas = np.asarray(ar['eval']['unit_bits_per_byte']) - np.asarray(d1['eval']['unit_bits_per_byte'])
-        boot = paired_bootstrap(deltas, FROZEN['bootstrap_iterations'], FROZEN['bootstrap_seed'] + seed)
+        boot = paired_bootstrap(ar['eval'], d1['eval'], FROZEN['bootstrap_iterations'],
+                                FROZEN['bootstrap_seed'] + seed)
         per_seed[str(seed)] = {
             'd1_bits_per_byte': d1['eval']['bits_per_byte'],
             'ar_bits_per_byte': ar['eval']['bits_per_byte'],
-            'paired_delta_bpb': d1['eval']['bits_per_byte'] - ar['eval']['bits_per_byte'],
+            'paired_delta_bpb': boot['mean'],
             'delta_bootstrap': boot,
             'd1_wall_seconds': d1['wall_seconds'], 'ar_wall_seconds': ar['wall_seconds'],
             'consumed_equal': d1['consumed'] == ar['consumed'],
@@ -676,6 +709,9 @@ def summarize(results, seeds, floor) -> dict:
         }
     deltas = np.asarray([row['paired_delta_bpb'] for row in per_seed.values()])
     mean = float(deltas.mean())
+    reference = next(r for r in results if r['match'] == 'consumed')
+    scope = (f"synthetic smoke_only fixture, {reference['params'] / 1e6:.2f}M parameters, "
+             f"{reference['optimizer_steps']} steps, {len(per_seed)} seeds")
     positives = bool((deltas > 0).all())
     negatives = bool((deltas < 0).all())
     ci_excludes_zero = all(row['delta_bootstrap']['ci95'][0] > 0
@@ -700,7 +736,7 @@ def summarize(results, seeds, floor) -> dict:
                                'clears_floor': clears_floor,
                                'meaning': 'an arm inside the margin shows no learning at this '
                                           'budget: the verdict is unmeasured, not inconclusive'},
-            'scope': 'synthetic smoke_only fixture, 0.89M parameters, 60 steps, 3 seeds',
+            'scope': scope,
             'certification': 'none: a CPU screen can reject an arm and cannot certify one',
             'd1_win_is_not_sample_efficiency': ('at matched consumed tokens all-block D1 processes '
                                                 '~2x tokens per step, so a D1 win is confounded '
@@ -708,6 +744,66 @@ def summarize(results, seeds, floor) -> dict:
                                                 'is the stronger result'),
             'accounting_rule': ('consumed = tokens drawn from the loader; processed = tokens passed '
                                 'through the model; scored = masked targets in the loss')}
+
+
+def backfill_unit_metrics(document) -> bool:
+    """Derive per-unit bytes and NLL for a record that stored only per-unit BPB.
+
+    Bytes per held-out unit are a deterministic function of the pinned bundle and
+    the stored evaluation; no model is involved, so this reconstructs the exact
+    byte weights rather than approximating them. Each unit's NLL follows from its
+    stored bits/byte. The reconstruction is checked against the record's own
+    aggregate before it is kept.
+    """
+    runs = [run for run in document['runs'] if run['match'] == 'consumed']
+    if all('unit_bytes' in run['eval'] for run in runs):
+        return False
+    bundle = Path(document['bundle']['path'])
+    frozen, _ = resolve_frozen(bundle)
+    from tokenizers import Tokenizer
+    tokenizer = Tokenizer.from_file(str(bundle / 'tokenizer.json'))
+    table = token_bytes_from_tokenizer(tokenizer, frozen['vocab_size'])
+    units = held_out_units(bundle, frozen['batch_size'], frozen['vocab_size'], frozen['seq_len'])
+    keep = scored_mask(units, frozen['block_size'])
+    nbytes = (torch.from_numpy(table)[units] * keep).sum(dim=1).double()
+    for run in runs:
+        evaluation = run['eval']
+        unit_bpb = np.asarray(evaluation['unit_bits_per_byte'], dtype=np.float64)
+        if len(unit_bpb) != len(nbytes):
+            raise ValueError('stored per-unit BPB does not line up with the pinned held-out set')
+        unit_nll = unit_bpb * math.log(2) * nbytes.numpy()
+        rebuilt = bits_per_byte(float(unit_nll.sum()), float(nbytes.sum()))
+        if abs(rebuilt - evaluation['bits_per_byte']) > 1e-9:
+            raise ValueError(f'reconstructed aggregate {rebuilt} disagrees with the record '
+                             f'{evaluation["bits_per_byte"]}')
+        evaluation['unit_bytes'] = nbytes.tolist()
+        evaluation['unit_nll_nats'] = unit_nll.tolist()
+        evaluation['unit_metrics'] = 'reconstructed from stored per-unit BPB and the pinned bundle'
+    return True
+
+
+def rescore(path, out=None, note=None) -> dict:
+    """Recompute a record's verdict from its stored per-arm evaluations.
+
+    Trains nothing and reads no corpus: the arms' held-out evaluations are in the
+    record, so a mistake in the summary can be corrected without rerunning the
+    screen, and the correction stays attached to the record it changes.
+    """
+    path = Path(path)
+    document = json.loads(path.read_text())
+    backfilled = backfill_unit_metrics(document)
+    seeds = [run['seed'] for run in document['runs']
+             if run['arm'] == 'd1' and run['match'] == 'consumed']
+    previous = document.get('summary', {}).get('decision')
+    summary = summarize(document['runs'], seeds, document['learning_floor'])
+    document['summary'] = summary
+    if note:
+        document.setdefault('corrections', []).append({'decision_before': previous,
+                                                       'decision_after': summary['decision'],
+                                                       'note': note, 'training_rerun': False,
+                                                       'unit_metrics_backfilled': backfilled})
+    Path(out or path).write_text(json.dumps(document, indent=2) + '\n', encoding='utf-8')
+    return document
 
 
 # ---------------------------------------------------------------- CLI
@@ -726,6 +822,10 @@ def main(argv=None):
     acc_p = sub.add_parser('accounting', help='reconcile scored-token ratios from repo logs')
     acc_p.add_argument('--bundle', required=True)
     acc_p.add_argument('--verify-dir', default='.verify')
+    res_p = sub.add_parser('rescore', help='recompute a record verdict without training')
+    res_p.add_argument('--record', required=True)
+    res_p.add_argument('--out')
+    res_p.add_argument('--note')
     cmp_p = sub.add_parser('compare', help='verify two records are comparable before differencing')
     cmp_p.add_argument('--a', required=True)
     cmp_p.add_argument('--b', required=True)
@@ -741,6 +841,11 @@ def main(argv=None):
         print(json.dumps({'logs': account_from_logs(Path(args.verify_dir)),
                           'fixture': measure_accounting(args.bundle, frozen,
                                                         frozen['vocab_size'])}, indent=2))
+    elif args.command == 'rescore':
+        document = rescore(args.record, args.out, args.note)
+        print(json.dumps({'decision': document['summary']['decision'],
+                          'mean_paired_delta_bpb': document['summary']['mean_paired_delta_bpb'],
+                          'scope': document['summary']['scope']}, indent=2))
     else:
         a = json.loads(Path(args.a).read_text())
         b = json.loads(Path(args.b).read_text())

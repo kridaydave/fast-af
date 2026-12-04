@@ -169,7 +169,7 @@ def test_report_states_token_accounting():
 def _fake_run(arm, seed, bpb, units=32):
     return {'arm': arm, 'seed': seed, 'match': 'consumed',
             'consumed': 100, 'processed': 100, 'scored': 50,
-            'wall_seconds': 1.0,
+            'wall_seconds': 1.0, 'params': 890700, 'optimizer_steps': 30,
             'eval': {'bits_per_byte': bpb, 'unit_bits_per_byte': [bpb] * units,
                      'scored_tokens': 50, 'scored_bytes': 200}}
 
@@ -186,6 +186,48 @@ def test_floor_gate_returns_unmeasured_not_inconclusive():
 
     clears = [_fake_run('d1', 17, 1.90), _fake_run('ar', 17, 2.20)]
     verdict = summarize(clears, (17,), floor)
-    assert verdict['decision'] == 'screen-rejects-D1'
+    # D1 at 1.90 against AR at 2.20 is a lower BPB for D1, so the rule must say
+    # favours-D1. An inverted sign here is the bug these tests exist to catch.
+    assert verdict['decision'] == 'screen-favours-D1'
     assert verdict['learning_floor']['clears_floor'] == {'d1': True, 'ar': True}
     assert verdict['certification'].startswith('none')
+
+    against = [_fake_run('d1', 17, 2.20), _fake_run('ar', 17, 1.90)]
+    assert summarize(against, (17,), floor)['decision'] == 'screen-rejects-D1'
+
+
+def _equal_byte_run(arm, seed, unit_bpb, unit_bytes=100.0, units=64):
+    nll = [unit_bpb * math.log(2) * unit_bytes] * units
+    nbytes = [unit_bytes] * units
+    aggregate = bits_per_byte(sum(nll), sum(nbytes))
+    return {'arm': arm, 'seed': seed, 'match': 'consumed', 'consumed': 100,
+            'processed': 100, 'scored': 50, 'wall_seconds': 1.0, 'params': 890700,
+            'optimizer_steps': 30,
+            'eval': {'bits_per_byte': aggregate, 'unit_bits_per_byte': [unit_bpb] * units,
+                     'unit_nll_nats': nll, 'unit_bytes': nbytes,
+                     'scored_tokens': 50, 'scored_bytes': float(sum(nbytes))}}
+
+
+def test_delta_sign_uses_one_quantity_and_brackets_it():
+    """A known direction must survive into the verdict: D1 lower BPB means D1 wins."""
+    from scripts.learning_comparison import delta_on, summarize
+
+    floor = {'bits_per_byte': 4.5, 'scored_bytes': 6400}
+    d1_run = _equal_byte_run('d1', 17, 1.50)
+    ar_run = _equal_byte_run('ar', 17, 1.80)
+
+    unit_deltas = np.asarray(ar_run['eval']['unit_bits_per_byte']) - np.asarray(
+        d1_run['eval']['unit_bits_per_byte'])
+    aggregate = ar_run['eval']['bits_per_byte'] - d1_run['eval']['bits_per_byte']
+    assert float(unit_deltas.mean()) == pytest.approx(aggregate, abs=1e-12)
+    assert delta_on(ar_run['eval'], d1_run['eval']) == pytest.approx(aggregate, abs=1e-12)
+
+    verdict = summarize([d1_run, ar_run], (17,), floor)
+    row = verdict['per_seed']['17']
+    assert row['paired_delta_bpb'] == pytest.approx(0.30, abs=1e-6)
+    assert row['paired_delta_bpb'] > 0, 'D1 lower BPB must give a positive delta'
+    low, high = row['delta_bootstrap']['ci95']
+    assert low <= row['paired_delta_bpb'] <= high
+    assert verdict['mean_paired_delta_bpb'] > 0
+    assert verdict['decision'] == 'screen-favours-D1'
+    assert '30 steps' in verdict['scope'] and '0.89M parameters' in verdict['scope']
