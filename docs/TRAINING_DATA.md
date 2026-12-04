@@ -8,6 +8,36 @@ sample-10BT, and FineMath finemath-4plus. Each source and evaluation set has an
 immutable Hugging Face commit. Source dataset cards and available per-record
 attribution/license metadata are retained with the exports and document index.
 
+## What training-v1 is: two buckets, code absent
+
+The 2026-12-04 build ran on a device with no Hugging Face token, so the code
+bucket is not in it. `bigcode/the-stack-dedup` is gated (`gated: auto`, token plus
+accepted dataset terms) and no ungated substitute fits the lock's shape: the
+`the-stack`, `the-stack-v2` and `starcoderdata` mirrors are gated too,
+`HuggingFaceTB/smollm-corpus` `python-edu` is The Stack v2 without per-record
+licence metadata, `codeparrot/github-code` is 1 TB over 1,126 mixed-language
+shards with licence `other`, and `codeparrot/codeparrot-clean` declares no
+licence. A source config therefore declares an unavailable bucket explicitly
+rather than dropping it silently:
+
+```json
+{"absent": [{"bucket": "code", "dataset_repo": "bigcode/the-stack-dedup",
+  "revision": "<40-character-locked-commit>", "license": "<locked licence>",
+  "reason": "<why no bytes were read>"}]}
+```
+
+`prepare_corpus.py` validates each entry (every field a nonempty string, an
+immutable revision outside smoke mode, no bucket that also has a source) and
+records the list as `absent_buckets` in the hashed prepared manifest, so a
+two-bucket corpus cannot be mistaken for a three-bucket one whose third source
+was empty. The measured result is 67,580 selected documents — 66,187 train
+(44,693 web, 21,494 math) and 1,393 validation — **77,941,965 unique training
+tokens** and **1,671,225 validation tokens** under the 32k tokenizer. The enforced
+50/35/15 mixture then refuses (`insufficient unique source tokens (no repetition
+allowed): {'code': {'available': 0, 'required': 49,991,680}}`), so this corpus
+cannot produce a packed 100M training bundle and no run may describe itself as
+using the three-bucket corpus earlier runs used.
+
 Install the versions recorded in `requirements-data.txt`. Source access to The
 Stack requires an HF read token for an account with accepted dataset terms; the
 export CLI accepts a local secure token file and does not log its value.
