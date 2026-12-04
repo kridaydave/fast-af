@@ -18,32 +18,34 @@ if not __package__:
     import sys
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts.distributed_training import DistributedTraining
-from scripts.train_diffusion import (TrainConfig, ShardLoader, block_diffusion_mask, all_blocks_diffusion_mask,
-    build_model, build_optimizer, model_masked_loss, optimizer_step, load_manifest, bundle_vocab, bundle_provenance,
-    d1_training_execution, stage_update)
+from scripts.train_diffusion import (TrainConfig, ShardLoader, Prefetch, block_diffusion_mask,
+    all_blocks_diffusion_mask, build_model, build_optimizer, model_masked_loss, optimizer_step,
+    load_manifest, bundle_vocab, bundle_provenance, d1_training_execution, stage_update)
 
 
 def run(bundle, output, world_size=1, micro=8, backend='chunk', fused=False, mode='uniform',
         warmup=4, window_updates=4, windows=3, wall_cap=600, supervision='frontier',
-        staging='guarded', profile=None):
+        staging='guarded', profile=None, compile=False, compile_mode='default'):
     if (world_size not in (1, 2) or micro not in (1, 2, 4, 8, 16) or 64 % micro or micro % world_size
             or not 1 <= warmup <= 4 or not 1 <= windows <= 3 or not 1 <= window_updates <= 8
             or warmup + windows * window_updates > 32 or not 0 < wall_cap <= 600
             or mode not in ('uniform', 'full') or supervision not in ('frontier', 'all-blocks')
             or supervision == 'all-blocks' and mode != 'uniform'
-            or staging not in ('guarded', 'fast')):
+            or staging not in ('guarded', 'fast', 'prefetch', 'prebuilt')
+            or compile_mode not in ('default', 'max-autotune')):
         raise ValueError('invalid bounded probe settings')
     with d1_training_execution(supervision, 'cuda'):
         d = DistributedTraining(world_size, 'cuda')
         try:
             return measure(d, bundle, output, micro, backend, fused, mode, warmup,
-                           window_updates, windows, wall_cap, supervision, staging, profile)
+                           window_updates, windows, wall_cap, supervision, staging, profile,
+                           compile, compile_mode)
         finally:
             d.close()
 
 
 def measure(d, bundle, output, micro, backend, fused, mode, warmup, window_updates, windows, wall_cap,
-            supervision, staging='guarded', profile=None):
+            supervision, staging='guarded', profile=None, compile=False, compile_mode='default'):
     device = d.device
     manifest = load_manifest(bundle, verify_hashes=True)
     if manifest['seq_len'] != 1024 or bundle_vocab(bundle) != 32000:
@@ -57,9 +59,15 @@ def measure(d, bundle, output, micro, backend, fused, mode, warmup, window_updat
     torch.cuda.manual_seed_all(73)
     cfg = TrainConfig(bundle=str(bundle), out='unused', profile='d1', mask_mode='blockwise',
                       gdn_backend=backend, fused_optimizer=fused, world_size=d.world_size,
-                      d1_supervision=supervision, staging=staging,
+                      d1_supervision=supervision,
+                      staging='guarded' if staging == 'prebuilt' else staging,
+                      torch_compile=compile, compile_mode=compile_mode,
                       device='cuda', amp=True, amp_init_scale=8, batch_size=micro, grad_accum=64 // micro)
     model = build_model(cfg, 32000, 1024).to(device).train()
+    if compile:
+        # Compiled before wrap and optimizer; Inductor compiles on the first
+        # forward, which is the single untimed warmup update above the windows.
+        model = torch.compile(model, mode=compile_mode)
     parallel = d.wrap(model)
     optimizer = build_optimizer(model, cfg)
     scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lambda _: 1.0)
@@ -70,7 +78,7 @@ def measure(d, bundle, output, micro, backend, fused, mode, warmup, window_updat
               'torch': torch.__version__, 'cuda': torch.version.cuda, 'params': sum(p.numel() for p in model.parameters()),
               'context': 1024, 'global_batch': 64, 'global_micro': micro, 'per_gpu_micro': micro // d.world_size,
               'backend': backend, 'fused_optimizer': fused, 'mode': mode, 'supervision': supervision,
-              'staging': staging,
+              'staging': staging, 'torch_compile': compile, 'compile_mode': compile_mode,
               'deterministic_algorithms': torch.are_deterministic_algorithms_enabled(),
               'precision': 'fp16 autocast; fp32 state/solve/optimizer',
               'validation_included': False, 'checkpoint_included': False,
@@ -78,11 +86,26 @@ def measure(d, bundle, output, micro, backend, fused, mode, warmup, window_updat
               'source_sha256': {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
                                 for p in Path(__file__).parent.glob('*.py')}, 'windows': []}
     started = time.monotonic()
+    if staging == 'prebuilt':
+        # Attribution control, never a candidate: one staged update reused for
+        # every timed window. It trains on the same 131,072 tokens six times, so
+        # it measures a different workload, not this one faster.
+        prebuilt = stage_update(cfg, loader, generator, staging='guarded', device=device)
+    elif staging == 'prefetch':
+        prefetch = Prefetch(cfg, loader, generator, staging='guarded', device=device)
+
+    def staged_now():
+        if staging == 'prebuilt':
+            return prebuilt
+        if staging == 'prefetch':
+            return prefetch.next()
+        return stage_update(cfg, loader, generator, staging=staging, device=device)
+
     def update():
         if time.monotonic() - started >= wall_cap:
             raise TimeoutError('bounded probe wall cap reached')
         begin = time.monotonic()
-        staged_update = stage_update(cfg, loader, generator, staging=staging, device=device)
+        staged_update = staged_now()
         staged = staged_update.micro
         consumed, processed, scored = (staged_update.consumed, staged_update.processed,
                                        staged_update.scored)
@@ -206,12 +229,15 @@ def main():
     p.add_argument('--window-updates', type=int, default=4)
     p.add_argument('--windows', type=int, default=3)
     p.add_argument('--wall-cap', type=float, default=600)
-    p.add_argument('--staging', choices=('guarded', 'fast'), default='guarded')
+    p.add_argument('--staging', choices=('guarded', 'fast', 'prefetch', 'prebuilt'),
+                   default='guarded')
+    p.add_argument('--compile', action='store_true')
+    p.add_argument('--compile-mode', choices=('default', 'max-autotune'), default='default')
     p.add_argument('--profile', type=Path)
     a = p.parse_args()
     run(a.bundle, a.out, a.world_size, a.micro, a.backend, a.fused, a.mode,
         a.warmup, a.window_updates, a.windows, a.wall_cap, a.supervision,
-        a.staging, a.profile)
+        a.staging, a.profile, a.compile, a.compile_mode)
 
 
 if __name__ == '__main__':

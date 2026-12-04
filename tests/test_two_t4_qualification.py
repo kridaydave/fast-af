@@ -227,7 +227,7 @@ def test_candidate_summary_reports_both_poolings_band_and_deltas():
                             for _ in range(2)]}
                for index, seconds in enumerate((43.28, 42.74, 42.78))]
     benchmark = {'windows': windows, 'wall_seconds': 152.06, 'warmup_seconds': 23.26}
-    spec = {'name': 'guard', 'staging': 'guarded', 'allocator': None}
+    spec = {'name': 'guard', 'staging': 'guarded', 'compile': False, 'allocator': None}
     row = summarize_candidate(spec, benchmark, total_memory=15_637_086_208)
     assert row['processed_input_tokens_per_second_pooling'] == 'wall_seconds'
     assert row['band'] == 'BELOW_STOP_THRESHOLD' and row['clears_stop'] is False
@@ -241,3 +241,50 @@ def test_candidate_summary_reports_both_poolings_band_and_deltas():
     faster = summarize_candidate(spec, benchmark, total_memory=15_637_086_208,
                                  baseline=4000.0)
     assert abs(faster['delta_vs_baseline'] - (786432 / 152.06 - 4000.0)) < 1e-6
+
+
+def test_prefetch_draws_the_same_micro_batches_as_inline(tmp_path):
+    """Prefetch is one update ahead, so its ids, masks and counts are identical."""
+    from experiments.d1_two_t4.synthetic_bundle import build
+    from scripts.train_diffusion import Prefetch
+
+    bundle = tmp_path / 'fixture'
+    build(bundle, train_sequences=4, validation_sequences=1)
+    cfg = TrainConfig(bundle=str(bundle), out='unused', profile='d1', mask_mode='blockwise',
+                      d1_supervision='all-blocks', device='cpu', batch_size=1, grad_accum=2,
+                      steps=1, warmup=0)
+    loader = ShardLoader(bundle, 'train', 1, 17, False, vocab=32000)
+    generator = torch.Generator().manual_seed(1001)
+    inline = [stage_update(cfg, loader, generator, staging='guarded', device='cpu')
+              for _ in range(3)]
+    loader = ShardLoader(bundle, 'train', 1, 17, False, vocab=32000)
+    generator = torch.Generator().manual_seed(1001)
+    pipeline = Prefetch(cfg, loader, generator, staging='guarded', device='cpu')
+    ahead = [pipeline.next() for _ in range(3)]
+    for left, right in zip(inline, ahead):
+        assert (left.consumed, left.processed, left.scored) == \
+               (right.consumed, right.processed, right.scored)
+        for a, b in zip(left.micro, right.micro):
+            assert a[3] == b[3] and all(torch.equal(a[i], b[i]) for i in range(3))
+    # The cursor each update carries is its own boundary, not a live one.
+    assert [row.cursor for row in ahead] == [row.cursor for row in inline]
+    assert inline[0].cursor is None and ahead[0].cursor is not None
+
+
+def test_prebuilt_repeated_is_a_control_and_never_a_gate_verdict():
+    """The reused-token control reports a rate and must never carry a gate verdict."""
+    windows = [{'window': index, 'seconds': 22.0, 'consumed': 131072, 'processed': 262144,
+                'scored': 65557, 'skipped': 0, 'peak_allocated_per_rank': 1,
+                'peak_reserved_per_rank': 2}
+               for index in range(3)]
+    benchmark = {'windows': windows, 'wall_seconds': 90.0, 'warmup_seconds': 12.0}
+    control = summarize_candidate({'name': 'prebuilt-repeated', 'staging': 'prebuilt',
+                                   'compile': False, 'allocator': None, 'candidate': False},
+                                  benchmark, total_memory=15_637_086_208)
+    assert control['candidate'] is False and control['clears_stop'] is None
+    assert control['gate_verdict'].startswith('not a candidate: reused tokens')
+    assert control['processed_input_tokens_per_second'] > 0.0
+    compiled = summarize_candidate({'name': 'compiled', 'staging': 'guarded', 'compile': True,
+                                     'allocator': None}, benchmark, total_memory=15_637_086_208)
+    assert compiled['candidate'] is True and compiled['clears_stop'] is True
+    assert compiled['numerics'].startswith('changed configuration: Inductor')
