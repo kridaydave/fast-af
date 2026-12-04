@@ -3,9 +3,17 @@
 For the new shared-prefix training path, see [D1 supervision](D1_SUPERVISION.md).
 Pass `--d1-supervision all-blocks` to training and `--supervision all-blocks`
 to the benchmark and parallel checker. The old measurements below remain
-frontier-only. Dense two-T4 timing and resume need separate qualification. The current
+frontier-only. Dense timing and resume need separate qualification. The current
 [qualification record](../.verify/d1-two-t4-dense/README.md) includes the real
 paired-hardware gradient result, checker fixes and pending corrected run.
+
+The executable dense qualification kit is in
+[D1 dense GPU qualification](T4_QUALIFICATION.md): a self-contained notebook
+whose primary runtime is one Colab T4 through the Colab CLI, with a documented
+paired-T4 option (`--world-size 2`). It verifies bundle hashes, selects the
+micro-batch from measured peak allocation, kills the real worker tree, restarts
+from checkpoint 3 and times the configuration. No GPU session has run it, so
+all of its GPU fields remain UNMEASURED.
 
 
 The model remains **109,137,632 parameters**, with 16 layers, context 1024,
