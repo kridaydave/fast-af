@@ -14,6 +14,7 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import subprocess
 import sys
 import zipfile
 
@@ -32,6 +33,14 @@ print(json.dumps({"verdict": result.get("verdict"),
                   "phases": result.get("phases")}, indent=2))
 assert result["status"] == "PASS", result.get("error") or result["status"]
 '''
+
+
+def git_commit():
+    try:
+        return subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=SOURCE, text=True,
+                                       stderr=subprocess.DEVNULL).strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
 
 
 def collect_sources():
@@ -69,6 +78,26 @@ with zipfile.ZipFile(io.BytesIO(blob)) as archive:
     archive.extractall(root / "src")
 print("files", len(names),
       "bundle", (root / "src" / "probe-bundle" / "manifest.json").is_file())
+'''
+    host = '''import json, os, platform, socket, sys, datetime
+build = json.loads((root / "src" / "BUILD.json").read_text())
+host = {
+    "source_commit": build.get("source_commit"),
+    "embedded_sha256": build.get("embedded_sha256"),
+    "device": {
+        "hostname": socket.gethostname(),
+        "machine": platform.platform(),
+        "cpu_count": os.cpu_count(),
+        "python": sys.version.split()[0],
+    },
+    "session": {
+        "provider": "Google Colab via the Colab CLI",
+        "accelerator": "T4",
+        "recorded_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+    },
+}
+(root / "host.json").write_text(json.dumps(host, indent=2) + chr(10))
+print(json.dumps(host))
 '''
     launch = '''import subprocess, sys
 
@@ -120,6 +149,8 @@ assert process.returncode == 0
             {'cell_type': 'code', 'metadata': {}, 'execution_count': None, 'outputs': [],
              'source': extract.splitlines(keepends=True)},
             {'cell_type': 'code', 'metadata': {}, 'execution_count': None, 'outputs': [],
+             'source': host.splitlines(keepends=True)},
+            {'cell_type': 'code', 'metadata': {}, 'execution_count': None, 'outputs': [],
              'source': launch.splitlines(keepends=True)},
             {'cell_type': 'code', 'metadata': {}, 'execution_count': None, 'outputs': [],
              'source': SUMMARY.splitlines(keepends=True)},
@@ -149,18 +180,22 @@ def package(bundle, output, owner=None, slug='d1-dense-qualification'):
     output.mkdir(parents=True, exist_ok=False)
     buffer = io.BytesIO()
     sources = collect_sources()
+    commit = git_commit()
     with zipfile.ZipFile(buffer, 'w', zipfile.ZIP_DEFLATED) as archive:
         for name, path in sorted(sources.items()):
             archive.write(path, name)
         for name, path in sorted(bundle_files(bundle, meta).items()):
             archive.write(path, 'probe-bundle/' + name)
+        archive.writestr('BUILD.json', json.dumps({
+            'source_commit': commit,
+            'embedded_sha256': hashlib.sha256(buffer.getvalue()).hexdigest()}) + '\n')
     blob = base64.b64encode(buffer.getvalue()).decode('ascii')
     (output/NOTEBOOK).write_text(json.dumps(notebook_payload(blob), indent=1) + '\n',
                                  encoding='utf-8')
     (output/'package.json').write_text(json.dumps({
         'schema': 'd1-dense-package/v1', 'notebook': NOTEBOOK,
         'embedded_sha256': hashlib.sha256(buffer.getvalue()).hexdigest(),
-        'sources': {name: hashlib.sha256(path.read_bytes()).hexdigest()
+        'source_commit': commit, 'sources': {name: hashlib.sha256(path.read_bytes()).hexdigest()
                     for name, path in sorted(sources.items())},
         'bundle': provenance}, indent=2) + '\n', encoding='utf-8')
     if owner:

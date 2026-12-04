@@ -513,6 +513,13 @@ def run(bundle, out, world_size=1, backend=None, job_cap=JOB_CAP_SECONDS,
             for root in (SOURCE/'scripts', SOURCE/'experiments'/'d1_two_t4')
             for path in sorted(root.glob('*.py'))}
         result['git_commit'] = git_commit()
+        host_path = Path(out).parent/'host.json'
+        if host_path.is_file():
+            host = json.loads(host_path.read_text())
+            result['host'] = host.get('device')
+            result['session'] = host.get('session')
+            result['source_commit'] = host.get('source_commit') or result['git_commit']
+            result['embedded_sha256'] = host.get('embedded_sha256')
         phase(out, phases, 'hardware',
               ['-m', 'experiments.d1_two_t4.qualify', '--phase', 'hardware', '--out', str(out)],
               PHASE_CAPS['hardware'], started, job_cap=job_cap)

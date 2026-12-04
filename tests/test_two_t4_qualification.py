@@ -121,7 +121,7 @@ def test_package_embeds_sources_and_a_verified_bundle_in_one_notebook(tmp_path):
     bundle = fake_bundle(tmp_path / 'bundle')
     out = package(bundle, tmp_path / 'package', 'kridaydave')
     notebook = json.loads((out / NOTEBOOK).read_text())
-    assert notebook['nbformat'] == 4 and len(notebook['cells']) == 4
+    assert notebook['nbformat'] == 4 and len(notebook['cells']) == 5
     for cell in notebook['cells']:
         if cell['cell_type'] == 'code':
             compile(''.join(cell['source']), '<notebook cell>', 'exec')
@@ -140,6 +140,9 @@ def test_package_embeds_sources_and_a_verified_bundle_in_one_notebook(tmp_path):
             'probe-bundle/tokenizer_manifest.json'} <= names
     manifest = json.loads((out / 'package.json').read_text())
     assert manifest['bundle']['seq_len'] == 1024
+    assert len(manifest['source_commit']) == 40
+    build = json.loads(archive.read('BUILD.json'))
+    assert build['source_commit'] == manifest['source_commit']
     assert manifest['sources']['experiments/d1_two_t4/qualify.py'] == filehash(
         Path(__file__).resolve().parents[1] / 'experiments/d1_two_t4/qualify.py')
 
