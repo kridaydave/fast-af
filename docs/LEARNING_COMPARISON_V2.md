@@ -22,11 +22,14 @@ parameters each, context 1024, block 32, 380 D1 updates and 598 AR updates per
 seed.** ESTIMATE: 15.1 minutes of training plus 2 minutes of validation and 2
 minutes of overhead at the 4.043 TFLOP/s rate this repository already measured on
 a T4 (`scripts/flop_accounting_v2.py`; anchor MEASURED below). The twelve runs
-consume 96.1M corpus tokens in total, under one pass over the 100M-token
-training-v1 bundle. The data *order* is shared across the six seeds by design —
-v1's convention, one fixed hashed batch list — so the six seeds measure
-initialisation spread, not data spread, and that is what §6's seed sd is a spread
-over.
+*sum* 96.1M consumed tokens, but that is six passes over the same prefix, not six
+passes over the corpus: the six seeds share one hashed batch list, so the unique
+corpus each seed reads is its own arm's prefix — 9,797,632 tokens for the AR arm,
+**12.57 % of the 77,941,965 unique tokens the training-v1 corpus actually holds**
+(DERIVED, §8.1). The corpus itself is read once, with no repetition and no epoch.
+The data *order* is shared across the six seeds by design — v1's convention, one
+fixed hashed batch list — so the six seeds measure initialisation spread, not data
+spread, and that is what §6's seed sd is a spread over.
 
 **The ~109.1M class does not fit and is not proposed.** One 20-minute session of
 training at the measured dense all-block T4 rate of 2,970.78 consumed tokens/s buys
@@ -437,6 +440,56 @@ steps_AR = round( 380 × 1.5738 ) = 598
 DERIVED. Micro-batch 8 × accumulation 2 × context 1024 = 16,384 consumed tokens per
 update, both arms.
 
+### 8.1 The corpus these budgets are spent against, and the mixture
+
+The budget table above was written against "a 100M-token training-v1 bundle". The
+corpus that exists is smaller and has no code bucket, and this subsection is the
+correction: **77,941,965 unique training tokens (47,246,220 web, 30,695,745 math)
+and 1,671,225 validation tokens**, MEASURED by `.verify/training-v1-corpus`
+(FAAF-13) under the 32k tokenizer, with `code` recorded `absent` because
+`bigcode/the-stack-dedup` is gated and the build device holds no Hugging Face read
+token. The v1 mixture of 50/35/15 could not be built from it at all: the builder
+refused with `code` short 49,991,680 tokens (`docs/TRAINING_DATA.md` §0).
+
+**Two buckets, 7:3.** The v1 weights renormalise over the buckets that survive:
+`{'code': 10, 'web': 7, 'math': 3}` → `{'web': 7, 'math': 3}`, 70 % web and 30 %
+math by tokens, interleaved in seeded 10-sequence cycles (7 web, 3 math). This is
+the same ratio the surviving v1 buckets already had; nothing was tuned. The cycle
+size is the sum of the weights in `scripts/build_training_mix.py`, not a literal
+20, so the cycle cannot drift from the weights. `FROZEN['v2']['mixture']` pins the
+weights, and `check_v2_corpus` compares them against the builder's own `WEIGHTS`
+before any step is taken. The v1 weights are not deleted: they remain buildable and
+auditable as `V1_WEIGHTS` so the v1 bundle's frozen record stays reproducible, and
+the audit refuses any mixture that is not one of the two recorded ones.
+
+| Requirement | Value | Label |
+|---|---:|---|
+| consumed tokens per update (both arms) | 16,384 | DERIVED, §8 |
+| D1 prefix per seed, 380 updates | 6,225,920 | DERIVED |
+| AR prefix per seed, 598 updates | **9,797,632** | DERIVED |
+| unique train tokens the run needs (the larger arm binds) | **9,797,632** | DERIVED |
+| as a fraction of the corpus | **12.57 %** | DERIVED |
+| whole 10-sequence cycles the builder needs (train) | 957 → 9,799,680 tokens | DERIVED |
+| validation contexts × context | 240 × 1024 = 245,760 | DERIVED |
+| whole cycles for validation | 24 → 245,760 tokens (14.71 % of validation) | DERIVED |
+| whole cycles the 7:3 mixture can build from this corpus | 6,591 → 67,491,840 tokens (web is the binding bucket) | DERIVED |
+| epochs | 0 | frozen |
+
+The read is therefore **not** corpus-bound: one seed reads 12.57 % of the corpus
+and the mixture can build 6,591 cycles against the 957 the cell needs, so a
+6.9× larger budget would still fit inside one pass. Nothing here repeats a token,
+and no data order changes mid-session — a builder that cannot satisfy a quota
+refuses (`insufficient unique source tokens (no repetition allowed)`) rather than
+oversampling. `scripts/learning_comparison.py::check_v2_corpus` recomputes every
+number in this table from the pinned updates and the pinned corpus totals and
+refuses a drift, so a document, a pin and a builder cannot disagree.
+
+**A conclusion this weakens.** §6's seed-sd prior (0.0167 bits/byte, from v1's
+screen) was measured on the v1 fixture, which was 50 % code. With code absent the
+run measures a different mixture, so that prior is an ESTIMATE carried across a
+mixture change and §6's half-widths inherit that weakness. It does not change the
+decision rule; it is stated rather than implied.
+
 **The checkpoint the AR arm must be: the one at update 598.** Not 380 — at 380 the
 AR arm would have spent only 64 % of its FLOP budget and "matched compute" would
 silently have become "matched steps", which is the v1 failure in the other
@@ -594,6 +647,11 @@ to `inconclusive` and names itself in the record.
    when the wall projection holds), the per-seed `bootstrap_seeds` it actually used,
    an `unmeasured` list and its corrections. `resumable` is FAAF-3's field and this
    revision does not claim it.
+10. The mixture and the corpus are pinned and checked, not assumed: the builder's
+    `WEIGHTS` equal `FROZEN['v2']['mixture']['weights']`, the per-seed requirement
+    computed from the pinned updates equals the pinned `required_unique_tokens`,
+    that requirement is below the corpus's unique train tokens (no repetition), the
+    whole-cycle budgets match, and `epochs` is 0 (§8.1, `check_v2_corpus`).
 
 ## 11. What would make us abandon the comparison rather than widen it
 
@@ -666,6 +724,9 @@ prints, so the parameter formula is pinned to measurement.
 | 9.446 / 31.225 MFLOP AR attention and per processed (corrected from 9.732 / 31.511) | DERIVED (ESTIMATE model) | §3.2, `python3 scripts/flop_accounting_v2.py --verify` |
 | 4.58× width, 25,640,560 inference-matched AR parameters, 1.54M tokens/seed, 0.060 tokens per parameter (corrected from 22,918,099 / 1.82M / 0.079) | DERIVED (ESTIMATE model) | `inference_matched_arm`, asserted by `--verify` |
 | v2 arm pins: 3,630,360 / 3,629,760 parameters, 380 / 598 updates, ratio 1.5738, six seeds | DERIVED, asserted against the instantiated models | `scripts/learning_comparison.py::check_v2_arms` |
+| 77,941,965 unique train and 1,671,225 validation tokens; `code` absent | MEASURED | `.verify/training-v1-corpus/manifest.json`, `.verify/training-v1-corpus/README.md` |
+| mixture `{'web': 7, 'math': 3}`, renormalised from `{'code': 10, 'web': 7, 'math': 3}` | DERIVED | §8.1, `scripts/build_training_mix.py::WEIGHTS`, pinned in `FROZEN['v2']['mixture']` |
+| 9,797,632 unique tokens per seed = 12.57 % of the corpus; 957 + 24 whole cycles; 6,591 mixable | DERIVED | §8.1, asserted by `check_v2_corpus` |
 
 Nothing in this document changes a recorded number, a frozen bar or a threshold from
 v1: the 0.02 margin, the 0.10 floor margin, the 1 % parameter tolerance and the 10 %

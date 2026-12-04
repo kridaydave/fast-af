@@ -101,6 +101,28 @@ FROZEN = {
         'ar': {'n_heads': 4, 'ffn_hidden': 499, 'params': 3_629_760},   # DERIVED (solved)
         'updates': {'d1': 380, 'ar': 598},         # DERIVED at matched training FLOPs
         'seed_list': (17, 23, 29, 41, 43, 47),
+        # The mixture and the corpus the updates are spent against. The training-v1
+        # corpus holds no code tokens, so the v1 weights renormalise over the buckets
+        # that survive, 7:3 web:math; the corpus totals are the ones
+        # .verify/training-v1-corpus measured. check_v2_corpus recomputes every derived
+        # number below from these primitives and refuses a drift, and compares the
+        # weights against the builder's own, so document, pin and builder agree.
+        'mixture': {'weights': {'web': 7, 'math': 3}, 'absent_buckets': ('code',),
+                    'renormalised_from': {'code': 10, 'web': 7, 'math': 3}},
+        'corpus': {
+            'record': '.verify/training-v1-corpus/manifest.json',
+            'unique_tokens': {'train': {'web': 47_246_220, 'math': 30_695_745},
+                              'validation': {'web': 1_106_871, 'math': 564_354}},
+            'required_unique_tokens': 9_797_632,       # DERIVED: 598 x 16,384
+            'required_fraction_of_unique_train': 0.125704195423,
+            'train_cycles': 957,                       # DERIVED: ceil(9,797,632 / 10,240)
+            'train_budget_tokens': 9_799_680,          # 957 whole 10-sequence cycles
+            'validation_cycles': 24,                   # DERIVED: 240 contexts, exact
+            'validation_budget_tokens': 245_760,
+            'mixable_cycles': 6_591,                   # DERIVED: web binds availability
+            'mixable_tokens': 67_491_840,
+            'epochs': 0,                               # no repetition, ever
+        },
         'flops_per_consumed_token': {'d1': 49_094_000.0, 'ar': 31_194_000.0},
         'flop_ratio_d1_over_ar': 1.5738,
         'realised_flop_mismatch': 7.5e-5,          # 0.0075 %, AR short
@@ -360,6 +382,82 @@ def check_v2_arms(frozen, d1_params: int, ar_hidden: int, ar_params: int) -> dic
         if v2[key] != FROZEN[key]:
             raise ValueError(f'v2 threshold drifted: {key} is {v2[key]} in the v2 block and '
                              f'{FROZEN[key]} in the protocol the harness reads')
+    return checks
+
+
+def check_v2_corpus(frozen, d1_updates: int, ar_updates: int) -> dict:
+    """Refuse a v2 cell the recorded corpus cannot hold without repeating a token.
+
+    The v2 budgets were written against "a 100M-token bundle"; the corpus that exists
+    is 77,941,965 unique train tokens with no code bucket. This recomputes the
+    requirement from the pinned updates and the pinned mixture and refuses when the
+    corpus, the mixture or the builder has moved, so no run can describe itself as
+    spending a budget the corpus cannot hold once.
+    """
+    if __package__:
+        from .build_training_mix import WEIGHTS
+    else:
+        from build_training_mix import WEIGHTS
+    v2 = FROZEN['v2']
+    mixture, corpus = v2['mixture'], v2['corpus']
+    weights = mixture['weights']
+    if dict(WEIGHTS) != weights:
+        raise ValueError(f'v2 mixture drifted: the builder mixes {dict(WEIGHTS)}, the '
+                         f'protocol freezes {weights}')
+    cycle_sequences = sum(weights.values())
+    per_update = v2['batch_size'] * v2['context']
+    needed = max(d1_updates, ar_updates) * per_update
+    train = corpus['unique_tokens']['train']
+    unique_train = sum(train.values())
+    cycles = -(-needed // (cycle_sequences * v2['context']))
+    mixable = min(train[bucket] // (weight * v2['context'])
+                  for bucket, weight in weights.items())
+    validation = sum(corpus['unique_tokens']['validation'].values())
+    validation_cycles = -(-v2['validation_contexts'] * v2['context']
+                          // (cycle_sequences * v2['context']))
+    fraction = needed / unique_train
+    checks = {
+        'mixture_weights': dict(weights), 'absent_buckets': list(mixture['absent_buckets']),
+        'consumed_tokens_per_update': per_update,
+        'd1_processed_tokens': d1_updates * per_update,
+        'ar_processed_tokens': ar_updates * per_update,
+        'required_unique_tokens': needed, 'unique_train_tokens': unique_train,
+        'required_fraction_of_unique_train': fraction,
+        'train_cycles': cycles, 'train_budget_tokens': cycles * cycle_sequences * v2['context'],
+        'validation_cycles': validation_cycles,
+        'validation_budget_tokens': validation_cycles * cycle_sequences * v2['context'],
+        'unique_validation_tokens': validation,
+        'mixable_cycles': mixable,
+        'mixable_tokens': mixable * cycle_sequences * v2['context'],
+        'epochs': 0,
+    }
+    for name, got, want in (
+            ('required unique tokens', needed, corpus['required_unique_tokens']),
+            ('train cycles', cycles, corpus['train_cycles']),
+            ('train budget tokens', cycles * cycle_sequences * v2['context'],
+             corpus['train_budget_tokens']),
+            ('validation cycles', validation_cycles, corpus['validation_cycles']),
+            ('mixable cycles', mixable, corpus['mixable_cycles'])):
+        if got != want:
+            raise ValueError(f'v2 corpus drift: {name} is {got:,} against the frozen '
+                             f'{want:,}')
+    if abs(fraction / corpus['required_fraction_of_unique_train'] - 1.0) > 1e-6:
+        raise ValueError(f'v2 corpus drift: the requirement is {fraction:.6%} of the '
+                         f"corpus against the frozen "
+                         f"{corpus['required_fraction_of_unique_train']:.6%}")
+    if needed > unique_train:
+        raise ValueError(
+            f'the recorded corpus holds {unique_train:,} unique train tokens and one seed '
+            f"needs {needed:,} for the shorter arm's own budget: reaching it would repeat "
+            'tokens, which this protocol refuses. Fetch more pinned shards or accept a '
+            'smaller step budget as a documented revision; do not raise the epochs')
+    if cycles > mixable:
+        raise ValueError(f'the frozen {weights} mixture supports {mixable:,} whole '
+                         f'cycles ({mixable * cycle_sequences * v2["context"]:,} tokens) '
+                         f'and the cell needs {cycles:,}; the binding bucket runs out first')
+    if validation_cycles * cycle_sequences * v2['context'] > validation:
+        raise ValueError(f'{v2["validation_contexts"]} validation contexts exceed the '
+                         f'{validation:,} unique validation tokens recorded')
     return checks
 
 
@@ -803,6 +901,8 @@ def run(bundle, out, *, allow_unfrozen=False, threads=1, seeds=None, steps=None,
                   if protocol == 'v2' else None)
 
     ratio = flop_ratio(frozen, d1_params, ar_params)
+    corpus_checks = (check_v2_corpus(frozen, frozen['steps'], round(frozen['steps'] * ratio))
+                     if protocol == 'v2' else None)
     cells = [('d1', frozen['steps'], 'consumed')]
     if protocol == 'v2':
         cells.append(('ar', round(frozen['steps'] * ratio), 'estimated-flops'))
@@ -833,6 +933,11 @@ def run(bundle, out, *, allow_unfrozen=False, threads=1, seeds=None, steps=None,
                     'cells': [{'arm': arm, 'steps': s, 'match': m} for arm, s, m in cells]}))
     if arm_checks is not None:
         log(json.dumps({'stage': 'v2_arm_checks', **arm_checks}))
+    if corpus_checks is not None:
+        log(json.dumps({'stage': 'v2_corpus_checks',
+                        'required_unique_tokens': corpus_checks['required_unique_tokens'],
+                        'train_budget_tokens': corpus_checks['train_budget_tokens'],
+                        'epochs': corpus_checks['epochs']}))
 
     results = []
     stopped = None
@@ -848,7 +953,7 @@ def run(bundle, out, *, allow_unfrozen=False, threads=1, seeds=None, steps=None,
             'cost_model': {'flops_per_processed_token': FLOP_MODEL,
                            'label': 'ESTIMATE; every FLOP number here is derived from configs, '
                                     'not measured by a profiler',
-                           'arm_checks': arm_checks,
+                           'arm_checks': arm_checks, 'corpus_checks': corpus_checks,
                            'ar_match': 'estimated-flops' if protocol == 'v2' else 'consumed'},
             'frozen': {key: (list(value) if isinstance(value, tuple) else value)
                        for key, value in frozen.items()},

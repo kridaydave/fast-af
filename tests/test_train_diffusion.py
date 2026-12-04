@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from scripts.build_training_mix import build
+from scripts.build_training_mix import V1_WEIGHTS, build
 from scripts.prepare_corpus import filehash, write_manifest
 from scripts.run_controls import QuotaExceeded
 from scripts.train_diffusion import (CHECKPOINT_VERSION, EXIT_SESSION_STOPPED, DiffusionLM, MASK_ID,
@@ -38,7 +38,7 @@ def make_bundle(tmp_path, seq=SEQ, train_tokens=640, validation_tokens=320, shar
     train_tokenizer([data / 'train.jsonl'], tokens, vocab_size=VOCAB, prepared=data / 'manifest.json')
     out = tmp_path / 'bundle'
     build(data, tokens, out, train_tokens=train_tokens, validation_tokens=validation_tokens,
-          seq_len=seq, shard_sequences=shard_sequences)
+          seq_len=seq, shard_sequences=shard_sequences, weights=V1_WEIGHTS)
     return out
 
 
