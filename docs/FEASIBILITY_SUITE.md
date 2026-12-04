@@ -281,13 +281,16 @@ a person must not edit gates after seeing a score.
 general knowledge and short synthetic conversations. They are not drawn from,
 derived from, or keyed to HumanEval or MBPP tasks, and they carry none of those
 benchmarks' ids, prompts or tests; a regression asserts the case files mention
-neither benchmark. The suite is a held-out evaluation set for D1 and must be
-excluded from every training split and from any distillation or SFT mixture.
-The packing step in `docs/TRAINING_DATA.md` predates this path, so the exclusion
-must be added there before any corpus is packed again; until it is, a run that
-trains on a bundle packed after this path was added has no clean feasibility
-evidence and the results file must say so. No corpus is present in this
-checkout, so this repository cannot verify the exclusion by inspection here.
+neither benchmark. The suite is a held-out evaluation set for D1 and is
+excluded from every training split and from any distillation or SFT mixture, and
+`scripts/prepare_corpus.py` now enforces that: source preparation, benchmark
+entries, token packing, bundle building and the audit path all refuse any input
+inside `feasibility/`, by directory name, so a new cases version is covered
+without a code change (see
+[the held-out boundary](TRAINING_DATA.md#held-out-feasibility-cases), KRI-33).
+The refusal raises rather than warns and has no override flag. No corpus is
+present in this checkout, so the exclusion is verified by the packing tests, not
+by inspecting a bundle here.
 
 ## Relationship to the other gates
 

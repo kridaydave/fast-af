@@ -1,4 +1,7 @@
 import json
+from pathlib import Path
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 from scripts.prepare_corpus import filehash,write_manifest
@@ -55,3 +58,47 @@ def test_bundle_audit_rejects_modified_shard(tmp_path):
     contents=shard.read_bytes();shard.write_bytes(b'\0\0'+contents[2:])
     with pytest.raises(ValueError,match='shard hash'):
         audit(tmp_path/'bundle')
+
+
+def test_feasibility_suite_is_held_out_of_every_packing_input(tmp_path):
+    import shutil
+
+    from scripts.prepare_corpus import feasibility_path, pack, prepare, refuse_feasibility
+
+    assert feasibility_path("feasibility/v1/coherence.yaml")
+    assert feasibility_path(Path("feasibility/v2/cases.yaml"))
+    # A path that merely mentions the word is not the held-out directory.
+    assert not feasibility_path("data/feasibility.jsonl")
+    with pytest.raises(ValueError, match="held-out feasibility"):
+        refuse_feasibility(Path("feasibility/v1/manifest.json"), "source 0")
+
+    # A prepared corpus copied under feasibility/ never packs.
+    data, tokens = fixture(tmp_path)
+    shadow = tmp_path / "feasibility" / "prepared"
+    shutil.copytree(data, shadow)
+    with pytest.raises(ValueError, match="held-out feasibility"):
+        build(shadow, tokens, tmp_path / "out", train_tokens=160,
+              validation_tokens=160, seq_len=8)
+    assert not (tmp_path / "out").exists()
+
+    # Token packing refuses a feasibility input before it loads the tokenizer.
+    args = SimpleNamespace(seq_len=8, tokenizer=tmp_path / "missing-tokenizer.json",
+                           train=tmp_path / "feasibility/v1/coherence.yaml",
+                           validation=tmp_path / "validation.jsonl",
+                           output=tmp_path / "packed", prepared_manifest=None,
+                           tokenizer_manifest=None)
+    with pytest.raises(ValueError, match="held-out feasibility"):
+        pack(args)
+
+    # Source preparation refuses a benchmark entry inside feasibility/.
+    (tmp_path / "feasibility/v1").mkdir(parents=True)
+    case = tmp_path / "feasibility/v1/coherence.yaml"
+    case.write_text("schema: feasibility-cases/v1\n")
+    manifest = tmp_path / "sources.json"
+    manifest.write_text(json.dumps({
+        "schema": "source-config/v1",
+        "benchmarks": {"human_eval": {"path": "feasibility/v1/coherence.yaml"}},
+        "sources": [{"bucket": "web", "dataset_repo": "fixture/web", "revision": "0" * 40,
+                      "license": "MIT", "source_file": "web.jsonl"}]}))
+    with pytest.raises(ValueError, match="held-out feasibility"):
+        prepare(manifest, tmp_path / "prepared-out", smoke=True)

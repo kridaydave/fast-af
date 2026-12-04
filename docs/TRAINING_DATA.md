@@ -27,6 +27,27 @@ These are deterministic source prefixes, not a random sample of the entire
 upstream dataset. The code corpus uses its upstream deduplication plus our local
 exact and conservative near-deduplication.
 
+### Held-out feasibility cases
+
+`feasibility/` holds the base feasibility suite: held-out evaluation cases and
+their manifest that must never enter a training split, a distillation/SFT mix or
+an audit input. `scripts/prepare_corpus.py` enforces the exclusion by directory
+name, so it covers a future cases version without a code change, and refuses
+before reading any bytes:
+
+- a source file in the sources manifest,
+- a benchmark entry,
+- a prepared corpus passed to `build_training_mix.py` or the token packer,
+- a prepared manifest, including the copy carried inside a bundle, that names a
+  path under `feasibility/` (the audit path refuses it too).
+
+A refused input raises `ValueError` naming the path and exits 2 from the CLIs.
+The refusal is not a warning and has no override: if a source genuinely belongs
+under that directory, the data decision comes first and the case data moves.
+Grading a checkpoint on the suite and then training on the same text would make
+the score circular, which is why the boundary is enforced in the pipeline rather
+than promised in a note.
+
 Build a sources JSON as documented in `DATA_PIPELINE.md`, with `export_manifest`
 for each source and benchmark entries as objects containing `path`,
 `dataset_repo`, and `revision`. Supply both complete evaluation suites:
