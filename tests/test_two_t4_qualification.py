@@ -3,12 +3,13 @@ import json
 from pathlib import Path
 import re
 
+import pytest
 import torch
 
 from experiments.d1_two_t4.package import NOTEBOOK, package
 from experiments.d1_two_t4.qualify import (RECORD_PROCESSED_TOKENS_PER_SECOND, continuity,
                                            rng_state_equal, select_micro, summarize_candidate,
-                                           summarize_windows)
+                                           summarize_windows, verdict_from)
 from scripts.prepare_corpus import filehash, write_manifest
 from scripts.train_diffusion import SPECIAL_IDS, ShardLoader, TrainConfig, stage_update
 
@@ -293,3 +294,28 @@ def test_prebuilt_repeated_is_a_control_and_never_a_gate_verdict():
                                      'allocator': None}, benchmark, total_memory=15_637_086_208)
     assert compiled['candidate'] is True and compiled['clears_stop'] is True
     assert compiled['numerics'].startswith('changed configuration: Inductor')
+
+
+def test_verdict_reads_the_peak_margin_from_the_candidate_row():
+    """The gate reads the margin flag off the measured row, never inside its timing summary."""
+    windows = [{'window': index, 'seconds': seconds, 'consumed': 131072, 'processed': 262144,
+                'scored': 65557, 'skipped': 0, 'peak_allocated_per_rank': 10,
+                'peak_reserved_per_rank': 20, 'updates': []}
+               for index, seconds in enumerate((43.28, 42.74, 42.78))]
+    benchmark = {'windows': windows, 'wall_seconds': 152.06, 'warmup_seconds': 23.26}
+    spec = {'name': 'compiled', 'staging': 'guarded', 'compile': True, 'allocator': None}
+    row = summarize_candidate(spec, benchmark, total_memory=15_637_086_208)
+    assert row['peak_margin_ok'] is True and 'peak_margin_ok' not in row['throughput']
+    status, throughput, verdict = verdict_from(row, {'status': 'PASS'})
+    assert status == 'REJECT_BELOW_STOP_THRESHOLD' and verdict['status'] == status
+    assert verdict['resume_exact'] is True and verdict['band'] == row['band']
+    assert throughput is row['throughput']
+    fast = summarize_candidate(spec, {'windows': windows, 'wall_seconds': 120.0,
+                                      'warmup_seconds': 23.26},
+                               total_memory=15_637_086_208)
+    passed, _, verdict_pass = verdict_from(fast, {'status': 'PASS'})
+    assert passed == 'PASS' and verdict_pass['status'] == 'PASS'
+    tight = summarize_candidate(spec, benchmark, total_memory=11)
+    assert tight['peak_margin_ok'] is False
+    with pytest.raises(RuntimeError, match='85% device-memory margin'):
+        verdict_from(tight, {'status': 'PASS'})
