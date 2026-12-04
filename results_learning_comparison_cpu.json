@@ -2571,7 +2571,24 @@
         ],
         "unit_metrics": "reconstructed from stored per-unit BPB and the pinned bundle"
       },
-      "estimated_train_flops": 328347648000.0
+      "estimated_train_flops": 339672268800.0,
+      "estimated_flops_model": "three-term ESTIMATE per processed token: 6*N leading + 12*d_model*L_attn*Lbar attention + 6*H_gdn*d_k*d_v*L_gdn recurrence, scaled by the arm stream factor (D1 2, AR (L-1)/L) for per-consumed cost",
+      "flops_per_processed_token": {
+        "leading": 5344200.0,
+        "attention": 110592.0,
+        "recurrence": 73728.0,
+        "total": 5528520.0,
+        "attention_share": 0.020003907013088493
+      },
+      "flops_per_consumed_token": {
+        "leading": 5344200.0,
+        "attention": 110592.0,
+        "recurrence": 73728.0,
+        "total": 11057040.0,
+        "attention_share": 0.020003907013088493,
+        "stream_factor": 2.0
+      },
+      "effective_flops_per_second": 14988111001.836267
     },
     {
       "arm": "ar",
@@ -5030,7 +5047,24 @@
         ],
         "unit_metrics": "reconstructed from stored per-unit BPB and the pinned bundle"
       },
-      "estimated_train_flops": 162760273920.0
+      "estimated_train_flops": 174839132160.0,
+      "estimated_flops_model": "three-term ESTIMATE per processed token: 6*N leading + 12*d_model*L_attn*Lbar attention + 6*H_gdn*d_k*d_v*L_gdn recurrence, scaled by the arm stream factor (D1 2, AR (L-1)/L) for per-consumed cost",
+      "flops_per_processed_token": {
+        "leading": 5339904.0,
+        "attention": 396288.0,
+        "recurrence": 0.0,
+        "total": 5736192.0,
+        "attention_share": 0.0690855536216361
+      },
+      "flops_per_consumed_token": {
+        "leading": 5339904.0,
+        "attention": 396288.0,
+        "recurrence": 0.0,
+        "total": 5691378.0,
+        "attention_share": 0.0690855536216361,
+        "stream_factor": 0.9921875
+      },
+      "effective_flops_per_second": 27608954575.11403
     },
     {
       "arm": "d1",
@@ -7489,7 +7523,24 @@
         ],
         "unit_metrics": "reconstructed from stored per-unit BPB and the pinned bundle"
       },
-      "estimated_train_flops": 328347648000.0
+      "estimated_train_flops": 339672268800.0,
+      "estimated_flops_model": "three-term ESTIMATE per processed token: 6*N leading + 12*d_model*L_attn*Lbar attention + 6*H_gdn*d_k*d_v*L_gdn recurrence, scaled by the arm stream factor (D1 2, AR (L-1)/L) for per-consumed cost",
+      "flops_per_processed_token": {
+        "leading": 5344200.0,
+        "attention": 110592.0,
+        "recurrence": 73728.0,
+        "total": 5528520.0,
+        "attention_share": 0.020003907013088493
+      },
+      "flops_per_consumed_token": {
+        "leading": 5344200.0,
+        "attention": 110592.0,
+        "recurrence": 73728.0,
+        "total": 11057040.0,
+        "attention_share": 0.020003907013088493,
+        "stream_factor": 2.0
+      },
+      "effective_flops_per_second": 19796991646.606728
     },
     {
       "arm": "ar",
@@ -9948,7 +9999,24 @@
         ],
         "unit_metrics": "reconstructed from stored per-unit BPB and the pinned bundle"
       },
-      "estimated_train_flops": 162760273920.0
+      "estimated_train_flops": 174839132160.0,
+      "estimated_flops_model": "three-term ESTIMATE per processed token: 6*N leading + 12*d_model*L_attn*Lbar attention + 6*H_gdn*d_k*d_v*L_gdn recurrence, scaled by the arm stream factor (D1 2, AR (L-1)/L) for per-consumed cost",
+      "flops_per_processed_token": {
+        "leading": 5339904.0,
+        "attention": 396288.0,
+        "recurrence": 0.0,
+        "total": 5736192.0,
+        "attention_share": 0.0690855536216361
+      },
+      "flops_per_consumed_token": {
+        "leading": 5339904.0,
+        "attention": 396288.0,
+        "recurrence": 0.0,
+        "total": 5691378.0,
+        "attention_share": 0.0690855536216361,
+        "stream_factor": 0.9921875
+      },
+      "effective_flops_per_second": 37058868318.51458
     },
     {
       "arm": "d1",
@@ -12407,7 +12475,24 @@
         ],
         "unit_metrics": "reconstructed from stored per-unit BPB and the pinned bundle"
       },
-      "estimated_train_flops": 328347648000.0
+      "estimated_train_flops": 339672268800.0,
+      "estimated_flops_model": "three-term ESTIMATE per processed token: 6*N leading + 12*d_model*L_attn*Lbar attention + 6*H_gdn*d_k*d_v*L_gdn recurrence, scaled by the arm stream factor (D1 2, AR (L-1)/L) for per-consumed cost",
+      "flops_per_processed_token": {
+        "leading": 5344200.0,
+        "attention": 110592.0,
+        "recurrence": 73728.0,
+        "total": 5528520.0,
+        "attention_share": 0.020003907013088493
+      },
+      "flops_per_consumed_token": {
+        "leading": 5344200.0,
+        "attention": 110592.0,
+        "recurrence": 73728.0,
+        "total": 11057040.0,
+        "attention_share": 0.020003907013088493,
+        "stream_factor": 2.0
+      },
+      "effective_flops_per_second": 17127460758.793633
     },
     {
       "arm": "ar",
@@ -14866,7 +14951,24 @@
         ],
         "unit_metrics": "reconstructed from stored per-unit BPB and the pinned bundle"
       },
-      "estimated_train_flops": 162760273920.0
+      "estimated_train_flops": 174839132160.0,
+      "estimated_flops_model": "three-term ESTIMATE per processed token: 6*N leading + 12*d_model*L_attn*Lbar attention + 6*H_gdn*d_k*d_v*L_gdn recurrence, scaled by the arm stream factor (D1 2, AR (L-1)/L) for per-consumed cost",
+      "flops_per_processed_token": {
+        "leading": 5339904.0,
+        "attention": 396288.0,
+        "recurrence": 0.0,
+        "total": 5736192.0,
+        "attention_share": 0.0690855536216361
+      },
+      "flops_per_consumed_token": {
+        "leading": 5339904.0,
+        "attention": 396288.0,
+        "recurrence": 0.0,
+        "total": 5691378.0,
+        "attention_share": 0.0690855536216361,
+        "stream_factor": 0.9921875
+      },
+      "effective_flops_per_second": 22216054812.84471
     }
   ],
   "summary": {
@@ -15032,6 +15134,22 @@
       "note": "Corrects an inverted sign in the summary. summarize() bootstrapped per-unit AR-D1 deltas while reporting d1_bpb - ar_bpb and thresholded the second, so the verdict was inverted. D1's BPB is lower in every seed, so the verdict is screen-favours-D1. Per-unit bytes were reconstructed from the pinned bundle and each unit's NLL from its stored bits/byte, both checked against the record's own aggregate to 1e-9, so the reported delta is now the difference of the arms' aggregate BPB and the bootstrap resamples that same quantity. CIs, seeds, margins, floor and step budget are unchanged. No training ran.",
       "training_rerun": false,
       "unit_metrics_backfilled": true
+    },
+    {
+      "what": "estimated_train_flops",
+      "model_before": "6 * N * processed (leading term only)",
+      "model_after": "three-term ESTIMATE per processed token: 6*N leading + 12*d_model*L_attn*Lbar attention + 6*H_gdn*d_k*d_v*L_gdn recurrence, scaled by the arm stream factor (D1 2, AR (L-1)/L) for per-consumed cost",
+      "values_before": {
+        "d1": 328347648000.0,
+        "ar": 162760273920.0
+      },
+      "values_after": {
+        "d1": 339672268800.0,
+        "ar": 174839132160.0
+      },
+      "why": "the leading term omits the attention and recurrence terms. At this config the attention term is 6.91% of AR's per-processed cost against 2.00% of D1's, so the old estimate understated AR by 7.42% and D1 by 3.45%. No held-out number, margin, seed or verdict changes",
+      "training_rerun": false,
+      "affected_runs": 6
     }
   ]
 }

@@ -27,6 +27,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+from pathlib import Path
 
 # Two parameter counts already recorded elsewhere in this repository.
 RECORDED_FULL = 109_137_632
@@ -109,30 +110,47 @@ def mean_attended_length(context: int, block: int, block_causal: bool) -> float:
     return (context + block) / 2 if block_causal else (context + 1) / 2
 
 
+def training_flops_per_processed_token(params: int, d_model: int, n_attention: int,
+                                       mean_keys: float, n_recurrence: int = 0,
+                                       gdn_heads: int = 0, gdn_key_dim: int = 0,
+                                       gdn_value_dim: int = 0) -> dict:
+    """The three-term training FLOP model, in one place.
+
+    leading    6 * N                     fwd 2N + bwd 4N through every linear layer
+    attention  12 * d_model * L_a * Lbar (QK + AV) x 3 phases, per attention layer
+    recurrence 6 * H * d_k * d_v         GDN delta-rule state update, all layers summed
+
+    `learning_comparison.py` calls this function rather than restating the terms, so
+    the harness and this accounting cannot disagree about what a processed token
+    costs. Every term is an ESTIMATE, not a profiler.
+    """
+    leading = 6 * params
+    attention = 12 * d_model * n_attention * mean_keys
+    recurrence = 6 * n_recurrence * gdn_heads * gdn_key_dim * gdn_value_dim
+    total = leading + attention + recurrence
+    return {'leading': float(leading), 'attention': float(attention),
+            'recurrence': float(recurrence), 'total': float(total),
+            'attention_share': attention / total}
+
+
 def flops_per_processed_token(cfg: dict, kind: str, context: int, block: int) -> dict:
     """Training FLOPs (forward, backward and optimizer step) per processed token.
 
-    leading  6 * N            fwd 2N + bwd 4N through every linear layer
-    attention 12 * d * L_a * Lbar   per attention layer: (QK + AV) x 3 phases
-    recurrence 6 * H * d_k * d_v   GDN delta-rule state update, all layers summed
+    A thin wrapper over `training_flops_per_processed_token`: the terms live there.
 
     Not counted anywhere: layer-norm elementwise work, the chunked triangular solve
     constant, SDPA's softmax, and the depthwise convolutions. Each is recorded as a
     residual below rather than folded into a term it does not belong to.
     """
-    params = cfg['N']
     d = cfg['d_model']
     n_attention = cfg['n_layers'] // cfg['attention_every'] if kind == 'd1' else cfg['n_layers']
     lbar = mean_attended_length(context, block, block_causal=(kind == 'd1'))
-    leading = 6 * params
-    attention = 12 * d * n_attention * lbar
-    recurrence = 0.0
+    n_recurrence = 0
     if kind == 'd1':
-        n_delta = cfg['n_layers'] - cfg['n_layers'] // cfg['attention_every']
-        recurrence = 6 * n_delta * cfg['gdn_heads'] * cfg['gdn_key_dim'] * cfg['gdn_value_dim']
-    total = leading + attention + recurrence
-    return {'leading': leading, 'attention': attention, 'recurrence': recurrence,
-            'total': total, 'attention_share': attention / total}
+        n_recurrence = cfg['n_layers'] - cfg['n_layers'] // cfg['attention_every']
+    return training_flops_per_processed_token(
+        cfg['N'], d, n_attention, lbar, n_recurrence,
+        cfg.get('gdn_heads', 0), cfg.get('gdn_key_dim', 0), cfg.get('gdn_value_dim', 0))
 
 
 def flops_per_consumed_token(cfg: dict, kind: str, context: int, block: int) -> dict:
@@ -228,9 +246,122 @@ def anchor_scale_cell(rate_flops_s: float, train_seconds: float) -> dict:
     return cell
 
 
+def inference_matched_arm(cfg: dict, context: int, block: int, decode_steps: int,
+                          wall_seconds: float = 900.0, seeds: int = 6) -> dict:
+    """The AR arm wide enough to match D1's inference FLOPs per generated token.
+
+    Width is scanned and the FFN width solved at each candidate, and an arm is
+    accepted only when its *own* inference cost lands on D1's: sizing parameters from
+    a per-token cost evaluated at the narrow width returns an arm that is cheaper than
+    the match it claims, which is the error this construction exists to avoid. The
+    result exists to be refused — under a matched training-FLOP budget the arm gets so
+    few tokens per parameter that it cannot learn. DERIVED, on the ESTIMATE model.
+    """
+    d1 = dict(cfg)
+    d1['N'] = d1_parameter_count(d1)
+    d1_inference = inference_flops_per_generated_token(d1, 'd1', context, block, decode_steps)
+    attended = mean_attended_length(context, block, block_causal=False)
+    best = None
+    for width in range(d1['d_model'] + 16, 8 * d1['d_model'], 16):
+        attention = 12 * width * d1['n_layers'] * attended
+        required = round((3 * d1_inference - attention) / 6)
+        if required <= d1['N']:
+            continue
+        hidden, params, _ = match_ar_width(d1['vocab_size'], width, d1['n_layers'], required)
+        arm = {**d1, 'd_model': width, 'N': params}
+        ratio = inference_flops_per_generated_token(arm, 'ar', context, block, 1) / d1_inference
+        gap = abs(1.0 - ratio)
+        if best is None or gap < best[0]:
+            best = (gap, width, hidden, params, ratio)
+    assert best is not None
+    gap, width, hidden, params, ratio = best
+    arm = {**d1, 'd_model': width, 'N': params}
+    cost = flops_per_consumed_token(arm, 'ar', context, block)['total']
+    per_arm = wall_seconds * anchor_rate(context, block) / (2 * seeds)
+    tokens = per_arm / cost
+    return {'d_model': width, 'params': params, 'ffn_hidden': hidden,
+            'width_over_d1': width / d1['d_model'], 'params_over_d1': params / d1['N'],
+            'inference_ratio_at_s8': ratio, 'inference_match_gap': gap,
+            'seeds': seeds, 'flops_per_consumed_token': cost, 'per_arm_flops': per_arm,
+            'tokens_per_seed': tokens, 'tokens_per_parameter': tokens / params,
+            'wall_seconds': wall_seconds,
+            'd1_tokens_per_parameter': per_arm /
+            flops_per_consumed_token(d1, 'd1', context, block)['total'] / d1['N'],
+            'refused': tokens / params < 1.0}
+
+
+def verify_recorded_counts(asserted_full: int | None = None, asserted_v1: int | None = None,
+                           verify_dir: Path = Path('.verify'),
+                           record_path: Path = Path('results_learning_comparison_cpu.json')) -> dict:
+    """Refuse a parameter formula or arm config that no longer reproduces measurement.
+
+    The two counts are read from the artifacts that measured them, not trusted from
+    this file's own constants, so editing a constant to agree with a drifted formula
+    fails here instead of certifying itself. Raises ValueError; it never warns.
+    """
+    asserted_full = RECORDED_FULL if asserted_full is None else asserted_full
+    asserted_v1 = RECORDED_V1 if asserted_v1 is None else asserted_v1
+    measured_full = int(json.loads(
+        (verify_dir / 'd1-implementation' / 'full-model-cpu.json').read_text())['params'])
+    measured_v1 = int(json.loads(record_path.read_text())['runs'][0]['params'])
+    for name, measured, asserted, recomputed in (
+            ('d1 default', measured_full, asserted_full, d1_parameter_count(DEFAULT_D1)),
+            ('d1 v1 screen', measured_v1, asserted_v1, d1_parameter_count(V1_D1))):
+        if not measured == asserted == recomputed:
+            raise ValueError(f'{name} parameter count drifted: measured {measured:,}, '
+                             f'asserted {asserted:,}, formula recomputes {recomputed:,}')
+    return {'d1_default_params': measured_full, 'd1_v1_params': measured_v1,
+            'sources': {str(verify_dir / 'd1-implementation' / 'full-model-cpu.json'): measured_full,
+                        str(record_path) + ' runs[0].params': measured_v1}}
+
+
+def verify_v2_cell(cell: dict) -> dict:
+    """Refuse a v2 cell that has drifted from the frozen contract. Raises, never warns."""
+    checks = []
+
+    def require(name, ok, detail):
+        if not ok:
+            raise ValueError(f'v2 cell drifted: {name} ({detail})')
+        checks.append(name)
+
+    d1, ar, plan = cell['v2'], cell['v2']['ar_config'], cell['plan']
+    require('d1 parameters', d1['d1_params'] == 3_630_360, d1['d1_params'])
+    require('ar parameters', ar['params'] == 3_629_760, ar['params'])
+    require('parameter gap inside 1%', ar['gap_fraction'] <= 0.01, ar['gap_fraction'])
+    require('flop ratio 1.574', abs(d1['d1_per_consumed'] / d1['ar_per_consumed'] - 1.5738) <= 5e-4,
+            d1['d1_per_consumed'] / d1['ar_per_consumed'])
+    require('d1 per consumed 49.094 MFLOP',
+            abs(d1['d1_per_consumed'] / 1e6 - 49.094) <= 1e-3, d1['d1_per_consumed'] / 1e6)
+    require('ar per consumed 31.194 MFLOP',
+            abs(d1['ar_per_consumed'] / 1e6 - 31.194) <= 1e-3, d1['ar_per_consumed'] / 1e6)
+    require('380 / 598 updates', (plan['d1']['steps'], plan['ar']['steps']) == (380, 598),
+            (plan['d1']['steps'], plan['ar']['steps']))
+    require('6,225,920 / 9,797,632 consumed tokens',
+            (plan['d1']['tokens'], plan['ar']['tokens']) == (6_225_920, 9_797_632),
+            (plan['d1']['tokens'], plan['ar']['tokens']))
+    require('equality to 0.01%', plan['realised_mismatch'] <= 1e-4, plan['realised_mismatch'])
+    require('recorded mismatch 0.0075%', abs(plan['realised_mismatch'] - 7.5e-5) <= 1e-6,
+            plan['realised_mismatch'])
+    require('tokens per parameter 1.71 / 2.70',
+            abs(plan['d1']['tokens_per_parameter'] - 1.71) <= 5e-3
+            and abs(plan['ar']['tokens_per_parameter'] - 2.70) <= 5e-3,
+            (plan['d1']['tokens_per_parameter'], plan['ar']['tokens_per_parameter']))
+    require('900 s training in a 1,200 s cap',
+            abs(plan['train_seconds'] - 900.0) <= 1.0 and plan['train_seconds'] < 1200.0,
+            plan['train_seconds'])
+    share = d1['inference_per_generated']
+    require('inference 6.31x at S=8', abs(share['d1_s8'] / share['ar'] - 6.31) <= 0.005,
+            share['d1_s8'] / share['ar'])
+    require('inference 12.60x at S=16', abs(share['d1_s16'] / share['ar'] - 12.60) <= 0.01,
+            share['d1_s16'] / share['ar'])
+    match = cell['v2']['inference_match']
+    require('inference match refused', match['refused'] and match['tokens_per_parameter'] < 0.5,
+            match['tokens_per_parameter'])
+    return {'checks': checks, 'count': len(checks)}
+
+
 def document() -> dict:
-    assert d1_parameter_count(DEFAULT_D1) == RECORDED_FULL, d1_parameter_count(DEFAULT_D1)
-    assert d1_parameter_count(V1_D1) == RECORDED_V1, d1_parameter_count(V1_D1)
+    verify_recorded_counts()
 
     v2 = dict(V2_D1)
     v2['N'] = d1_parameter_count(v2)
@@ -241,7 +372,7 @@ def document() -> dict:
     plan = session_plan(v2, hidden, rate, wall_seconds=1200.0, overhead_seconds=120.0,
                         eval_seconds=180.0, seeds=[17, 23, 29, 41, 43, 47], context=context,
                         block=block, micro=8, accum=2)
-    return {
+    record = {
         'schema': 'learning-comparison-v2-arithmetic',
         'label': 'ESTIMATE and DERIVED only; no FLOP count here is measured',
         'anchors': {
@@ -266,18 +397,28 @@ def document() -> dict:
                 'd1_s16': inference_flops_per_generated_token(v2, 'd1', context, block, 16),
                 'ar': inference_flops_per_generated_token({**v2, 'N': ar_params}, 'ar', context, block, 1),
             },
+            'inference_match': inference_matched_arm(v2, context, block, 8),
         },
         'plan': plan,
         'anchor_scale_cell': anchor_scale_cell(rate, plan['train_seconds']),
         'resolving_power': {n: resolving_power(n) for n in (3, 6, 12)},
     }
+    verify_v2_cell(record)
+    return record
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--json', action='store_true', help='emit the record as JSON')
+    parser.add_argument('--verify', action='store_true',
+                        help='print the frozen-cell checks and their sources')
     args = parser.parse_args()
     record = document()
+    if args.verify:
+        checks = verify_v2_cell(record)
+        print(json.dumps({'checks': checks,
+                          'recorded_counts': verify_recorded_counts()}, indent=2))
+        return
     if args.json:
         print(json.dumps(record, indent=2))
         return

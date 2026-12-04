@@ -30,7 +30,7 @@ over.
 
 **The ~109.1M class does not fit and is not proposed.** One 20-minute session of
 training at the measured dense all-block T4 rate of 2,970.78 consumed tokens/s buys
-a FLOP-matched pair at 109.1M parameters 303 GFLOP per arm per seed at six seeds —
+a FLOP-matched pair at 109.1M parameters 303 TFLOP per arm per seed at six seeds —
 D1 223k consumed tokens, **13.6 updates** — and the 380-update budget this document
 specifies would need **about 28 sessions**, or 14 at three seeds (ESTIMATE,
 `scripts/flop_accounting_v2.py`, `anchor_scale_cell`). A 13-update run at 109.1M is
@@ -157,9 +157,9 @@ block) / 2`. At context 1024, block 32 those are 512.5 and 528.
 |---|---:|---:|
 | N (parameters) | 3,630,360 | 3,629,760 |
 | leading term | 21.782 MFLOP | 21.779 MFLOP |
-| attention term | 2.433 MFLOP | 9.732 MFLOP |
+| attention term | 2.433 MFLOP | 9.446 MFLOP |
 | recurrence term | 0.332 MFLOP | 0 |
-| **per processed token** | **24.547 MFLOP** | **31.511 MFLOP** |
+| **per processed token** | **24.547 MFLOP** | **31.225 MFLOP** |
 | × stream factor | 2 (clean + noisy) | 1023/1024 |
 | **per consumed token** | **49.094 MFLOP** | **31.194 MFLOP** |
 
@@ -171,6 +171,16 @@ per-processed cost and 30.25 % of AR's, which is the number that matters — a
 leading-term-only estimate (`6 · N`, the v1 secondary pair's formula) understates AR
 by 30 % and D1 by 10 %, so it biases any matched-FLOP pairing against the arm with
 more attention layers. That is why v2 does not reuse the v1 formula.
+
+**Corrected 2026-12-04.** The AR attention and per-processed cells first read
+9.732 MFLOP and 31.511 MFLOP. Those two are the block-causal attended length
+`Lbar = (context + block) / 2 = 528` applied to the AR arm, which is D1's cadence,
+not AR's `Lbar = (context + 1) / 2 = 512.5`; the pair also contradicted this table's
+own per-consumed row and the 1.5738 ratio (§3.3, §8), both of which are computed at
+512.5. The corrected cells are what `scripts/flop_accounting_v2.py` prints, and
+`--verify` now asserts them. Per-consumed cost, the ratio, the update counts and the
+realised mismatch are unchanged: the error sat in two cells that no other number
+used.
 
 ### 3.3 The equality being matched, its tolerance and its residual
 
@@ -217,15 +227,33 @@ inference FLOPs here**, and this document says so instead of writing a band it
 cannot satisfy.
 
 **What matching inference FLOPs would require.** An inference-matched pair needs the
-AR arm at ≈6.3× the width (≈22.9M parameters against D1's 3.63M). Under a matched
-training-FLOP budget that arm gets 1/6.3 of the D1 arm's tokens — at this session's
-budget, about 1.0M consumed tokens for 22.9M parameters, 0.04 tokens per parameter.
-That run cannot learn, so the cell would return "AR undertrained", not "AR worse",
-and v2 **refuses to run it**. It is a real comparison at roughly 6× the training
-budget (≈2 sessions at 3.6M-equivalent cost, ESTIMATE) and it belongs to its own
-frozen revision with its own question — *at equal inference budget, which
-architecture gives better likelihood?* — which is a deployment question, not the
-architecture question PROJECT_PLAN leaves open.
+AR arm at 4.58× D1's width — 880 against 192, which lands at 25,640,560 parameters
+against D1's 3,630,360, 7.06× the parameters, because depth and vocabulary are held
+and the width buys the rest. Under a matched training-FLOP budget that arm gets 1/4.0
+of the D1 arm's tokens: at this session's budget, 1.54M consumed tokens for 25.6M
+parameters, 0.060 tokens per parameter against D1's 1.71. That run cannot learn, so
+the cell would return "AR undertrained", not "AR worse", and v2 **refuses to run
+it**. Giving that arm D1's own 1.71 tokens per parameter costs 8.64 PFLOP against
+D1's cell at 305.7 TFLOP — 28× the FLOPs, ≈1.8 sessions of this size (ESTIMATE), so
+the pair is ≈2 sessions — which is the real
+reason it is a separate revision with its own budget, not an extension of this one.
+It belongs to its own frozen revision with its own question — *at equal inference
+budget, which architecture gives better likelihood?* — which is a deployment
+question, not the architecture question PROJECT_PLAN leaves open.
+
+**Corrected 2026-12-04.** This paragraph first read "≈6.3× the width (≈22.9M
+parameters) ... about 1.0M consumed tokens ... 0.04 tokens per parameter", and a
+first correction pass put 22.9M / 1.82M / 0.079 there. All three figures were wrong
+for the same reason: 6.31× is the *inference-FLOP* ratio per generated token, not a
+width, and sizing parameters from a per-token cost evaluated at the narrow 192 width
+returns an arm 18 % cheaper than the match it claims. The width that actually
+matches D1's 65.71 MFLOP per generated token at S=8 is 880, and the token ratio is
+the *training-cost* ratio 196.95 / 49.094 = 4.01, not the inference ratio — D1's
+per-consumed cost carries the ×2 stream factor.
+`scripts/flop_accounting_v2.py::inference_matched_arm` now solves for that width,
+reports the match it achieved (0.99998×, asserted by `--verify` to 0.01 %), and the
+refusal is unchanged in direction: 0.060 tokens per parameter is 28× below D1's
+1.71.
 
 **Consequence for the verdict, frozen here.** A v2 result is a statement about
 training compute. It may not be phrased as "better at matched inference FLOPs", and
@@ -416,12 +444,19 @@ direction. Not a longer run either: the AR arm's schedule *ends* at 598 and its
 cosine completes there. Each arm is checkpointed at start, midpoint and its own
 matched-FLOP end, and the compared checkpoint is the end one.
 
-**Resume contract.** Session death resumes each arm from its last checkpoint with
-exact step, `tokens_seen`, `tokens_processed`, `tokens_scored`, shard cursor,
-scheduler position, scaler state and Torch/CUDA RNG. A resume that cannot restore
-those counters voids the run: it becomes a deliberate warm start with reset counters,
-which is a new run and is never labelled a continuation
-(`docs/TRAINING_RECIPE_T4_PILOT.md` §6). AMP overflow skips are logged; because a
+**Resume contract — dependency, not harness behaviour.** The contract is: session
+death resumes each arm from its last checkpoint with exact step, `tokens_seen`,
+`tokens_processed`, `tokens_scored`, shard cursor, scheduler position, scaler state
+and Torch/CUDA RNG; a resume that cannot restore those counters is void, because it
+becomes a deliberate warm start with reset counters, which is a new run and is never
+labelled a continuation (`docs/TRAINING_RECIPE_T4_PILOT.md` §6).
+
+**Corrected 2026-12-04.** `scripts/learning_comparison.py` implements none of that
+resume path and no longer implies it does. Checkpoint retention, upload and resume
+belong to FAAF-3's controls kit (`docs/TRAINING_LOOP.md`); this harness writes its
+record after every seed's pair, so a session that dies still leaves the rows it
+measured, and a session that dies between seeds is void for the unmeasured seeds —
+never silently resumed with reset counters under this revision's name. AMP overflow skips are logged; because a
 skipped update consumes FLOPs without advancing the schedule, a run whose applied
 updates differ from its planned updates by more than 2 % is void.
 
@@ -431,7 +466,7 @@ updates differ from its planned updates by more than 2 % is void.
 |---|---:|---|
 | startup, imports, bundle hash verification, 12 model builds, checkpoint writes, teardown | 120 s | ESTIMATE from the P0 run's 23.26 s warmup and one Colab CLI round trip of 19.7 s (MEASURED) |
 | training, 12 runs (6 seeds × 2 arms) | 900 s | ESTIMATE at 4.043 TFLOP/s |
-| validation, 14 evaluations (12 final + start/mid for seed 17) | 180 s | ESTIMATE: 240-context slice, ≈5.4 TFLOP each, scaled from the recipe's measured 353.09 s for 960 contexts at 109.1M |
+| validation, 14 evaluations (12 final + start/mid for seed 17) | 180 s | ESTIMATE: 14 × 240-context evaluations ≈ 56 TFLOP ≈ 14 s at 4.043 TFLOP/s. The 180 s is the budget carried, not the estimate: at the 109.1M anchor 960 contexts took a measured 353.09 s, so this slice at that scale would cost 1,236 s, and the padding covers the unknown 3.6M efficiency |
 | **total** | **1,200 s** | hard cap |
 
 **The rate this estimate stands on.** 2,970.78 consumed tokens/s is MEASURED for the
@@ -444,11 +479,20 @@ wall time, not a ceiling**. The direction of the error is against us and is stat
 
 **Budget clause, pre-registered** (v1's clause, unchanged in spirit). After seed 17's
 arm pair, project the full session from its measured wall. If the projection exceeds
-1,150 s, halve every arm's update count (380 → 190, 598 → 299), keep the ratio and
-the seeds, and record the reduced budget as revision `v2.1` **before** continuing. The
-seed count is never cut: seeds are what carry the margin. A halved budget is 0.86
-tokens per parameter for D1 and may return `unmeasured` — that risk is accepted here
-rather than discovered later.
+1,150 s, halve every arm's update count (380 → 190, 598 → 299) and keep the ratio and
+the seeds. The seed count is never cut: seeds are what carry the margin. A halved
+budget is 0.86 tokens per parameter for D1 and may return `unmeasured` — that risk is
+accepted here rather than discovered later.
+
+**Corrected 2026-12-04.** This clause said to halve "before continuing", which would
+have left seed 17 holding a full-budget pair beside five halved ones — five seeds
+inside one arm at a different token count than the sixth, while §5's matched-bytes
+equality between arms still held and invariant 4's "counters equal across seeds" no
+longer did. The harness therefore stops instead: a projection above 1,150 s writes the
+record with `stopped` naming the projection and returns with no verdict, and the
+halved cell is revision `v2.1` — a fresh run of all six seeds at 190/299, which
+`check_v2_arms` accepts and labels. A run stopped by the cap is void; it is never
+extended, and never continued at two budgets under one revision name.
 
 **Cost.** One Colab T4 session of about 20 minutes wall. Colab's usage line read 0.00
 compute units before and after a successful session in the earlier probe
@@ -462,18 +506,53 @@ command shape, once the frozen block is materialised, is:
 
 ```bash
 colab run --gpu T4 python -m scripts.learning_comparison run \
-  --bundle <training-v1 bundle> --out results_learning_comparison_v2.json \
+  --protocol v2 --bundle <training-v1 bundle> --out results_learning_comparison_v2.json \
   --match flops --seeds 17 23 29 41 43 47 --steps 380 --threads 1
 ```
 
-`--match flops`, `--seeds`, `--steps` and `--threads` exist in
-`scripts/learning_comparison.py` today. The **cost model does not**: v1's
-`estimated_flops` is the leading term only (`6 · N · processed`), which §3.2 shows
-understates AR by 30 %. Materialising this revision therefore includes replacing that
-function with the three-term model and adding the v2 arm configs to `FROZEN` — a code
-change this document specifies but does not make. Until it lands, the command above
-would run the v1 cost model and its FLOP match would not mean what this document
-says it means.
+**Materialised 2026-12-04 — code only, still no run.** `--match flops`, `--seeds`,
+`--steps` and `--threads` existed; this revision adds `--protocol v2`, which selects
+the two arms and the seed list pinned in `FROZEN['v2']` instead of the v1
+synthetic-fixture cell. Without the flag the harness runs v1 exactly as before, so
+`results_learning_comparison_cpu.json` stays reproducible.
+
+- **The cost model.** `scripts/learning_comparison.py` no longer estimates training
+  FLOPs as `6 · N · processed`. It calls
+  `scripts/flop_accounting_v2.py::training_flops_per_processed_token`, so the harness
+  and this accounting share one implementation rather than two copies of the terms.
+  Every run record now carries `flops_per_processed_token`,
+  `flops_per_consumed_token`, `estimated_train_flops` and
+  `effective_flops_per_second` beside its measured wall seconds, which is what §3.3's
+  ±10 % estimate-dependent check needs to read.
+- **The FLOP match.** `--match flops` sizes the AR arm's steps with the three-term
+  ratio `1.5738`, not with the stream factor alone. A stream-factor-only multiplier
+  would give 761 AR updates to D1's 380, and the AR arm would spend 27 % *more*
+  training FLOPs than D1 — the v1 confound in the other direction.
+- **The pins.** `check_v2_arms` recomputes both parameter counts, the AR FFN width,
+  the 1.5738 ratio, the 49.094 / 31.194 MFLOP per consumed token and the 598-update
+  budget from the instantiated models, compares them to `FROZEN['v2']`, and refuses
+  the run on any drift. A config the harness reads but `FROZEN` does not pin is a
+  config that can drift between this document and the run.
+- **The hashes.** `FROZEN['v2']`'s three hash fields are `None`, as §9's data
+  precondition says. `check_protocol` labels such a run `frozen-at-session`: the
+  observed tokenizer and manifest hashes are recorded before the first optimisation
+  step, and once a pin exists a different bundle is refused.
+- **The update budget.** 16,384 consumed tokens per update is passed to the loader as
+  16 sequences, not as two accumulated micro-batches of 8. For equal-length
+  sequences and a mean-token loss those are the same gradient; the record states
+  `batch_size` 16 with `micro_batch` 8 and `accumulation` 2 so the equivalence is
+  visible. `check_v2_arms` also accepts exactly the halved pair (190 / 299) and
+  labels it revision `v2.1`, which is §9's pre-registered budget clause and not a
+  reason to edit `FROZEN` mid-session.
+- **The validation slice.** `FROZEN['v2']['validation_contexts']` is 240: the
+  held-out units are a fixed prefix of the validation split, a shorter split is
+  refused rather than silently shortened, and both arms score that same slice
+  (§10 invariant 6).
+- **The mid-run evaluation.** Seed 17's pair is evaluated at its midpoint as well as
+  its end, and the record carries `eval_midpoint` for those two runs and no others.
+  Without it §11's third stop — "no monotone separation in the last quarter" — could
+  not be checked from the record. Checkpoint *retention* is still FAAF-3's, not this
+  harness's.
 
 **Data precondition.** The bundle is `training-mixture/v1`, this repository's own
 corpus (`docs/TRAINING_DATA.md`), and it is **not on this device**: the Stack source
@@ -506,12 +585,15 @@ to `inconclusive` and names itself in the record.
    assertion, not a report.
 7. The byte-unigram floor computed on the training split and scored on the v2
    validation slice, recorded with its smoothing and byte count.
-8. Bootstrap and t-interval seeds fixed (`bootstrap_seed` 1234, 2,000 resamples over
-   the 240 validation contexts) so the CI is reproducible from the stored per-unit
-   NLL and bytes.
+8. Bootstrap seeds fixed (`bootstrap_seed` 1234, 2,000 resamples over the 240
+   validation contexts; the per-seed seed is 1234 + seed and the record carries it) so
+   the CI is reproducible from the stored per-unit NLL and bytes. The t interval is
+   closed-form over the six deltas and needs no seed.
 9. The verdict is formed by code from the stored per-arm evaluations — the v1 sign
-   inversion is the precedent — and every record carries a `resumable`,
-   `unmeasured` list and its corrections.
+   inversion is the precedent — and every record carries a `stopped` entry (null
+   when the wall projection holds), the per-seed `bootstrap_seeds` it actually used,
+   an `unmeasured` list and its corrections. `resumable` is FAAF-3's field and this
+   revision does not claim it.
 
 ## 11. What would make us abandon the comparison rather than widen it
 
@@ -581,6 +663,9 @@ prints, so the parameter formula is pinned to measurement.
 | ≈15.1 min training, ≈20 min session | ESTIMATE | §9 |
 | 353.09 s for 960 validation contexts at 109.1M | MEASURED | `docs/TRAINING_RECIPE_T4_PILOT.md` §8 |
 | 4.5671 bits/byte v1 learning floor | MEASURED | `results_learning_comparison_cpu.json` |
+| 9.446 / 31.225 MFLOP AR attention and per processed (corrected from 9.732 / 31.511) | DERIVED (ESTIMATE model) | §3.2, `python3 scripts/flop_accounting_v2.py --verify` |
+| 4.58× width, 25,640,560 inference-matched AR parameters, 1.54M tokens/seed, 0.060 tokens per parameter (corrected from 22,918,099 / 1.82M / 0.079) | DERIVED (ESTIMATE model) | `inference_matched_arm`, asserted by `--verify` |
+| v2 arm pins: 3,630,360 / 3,629,760 parameters, 380 / 598 updates, ratio 1.5738, six seeds | DERIVED, asserted against the instantiated models | `scripts/learning_comparison.py::check_v2_arms` |
 
 Nothing in this document changes a recorded number, a frozen bar or a threshold from
 v1: the 0.02 margin, the 0.10 floor margin, the 1 % parameter tolerance and the 10 %

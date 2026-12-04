@@ -21,7 +21,10 @@
     "scripts/track_a_probes.py",
     "scripts/train_diffusion.py",
     "scripts/validate_d1.py",
-    "scripts/run_controls.py"
+    "scripts/run_controls.py",
+    "scripts/flop_accounting_v2.py"
   ],
-  "typeCheckingMode": "basic"
+  "typeCheckingMode": "basic",
+  "venvPath": ".",
+  "venv": ".venv"
 }
