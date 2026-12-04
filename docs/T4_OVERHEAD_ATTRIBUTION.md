@@ -87,15 +87,18 @@ and was rejected, micro 2 passed at 8,136,921,088 B and was selected. Windows
 | step — clip, fused AdamW, scheduler, scaler | **0.0449** | 0.20% | MEASURED |
 | total | 22.030 | | MEASURED |
 
-Per-update totals were 22.461, 22.118, 21.709, 21.906, 21.999, 21.989 — no first
-update of a window is slower than its second. Warmup was 23.762 s (compute 23.412,
-mask 0.216 of which is the cold first mask draw, count 0.001). Aggregate over the
+Per-update totals were 22.461, 22.118, 21.709, 21.906, 21.999, 21.989. First versus
+second inside a window: +0.343, −0.197, +0.011 s, so mean first 22.056 against mean
+second 22.004 — a 0.052 s spread with no consistent sign, not the ~10 s first-update
+penalty H2 would need. Warmup was 23.762 s (compute 23.412, mask 0.216 of which is
+the cold first mask draw, count 0.001), a 1.731 s cold excess over the mean update. Aggregate over the
 timed windows: 786,432 / 132.218 = **5,947.98 processed/s**. Peak allocation stayed
 at 8,129,464,320–8,151,225,344 B allocated and 8,394,899,456–8,701,083,648 B
 reserved, the record's own figures.
 
 **H1 is refuted, and H2 has no signature.** Host staging is 0.026 s per update, not
-10.45, and no window's first update is slower than its second. The `fast` candidate
+10.45, and the first-update-of-window penalty is 0.05 s on average with no consistent
+sign where H2 needs about ten seconds. The `fast` candidate
 is therefore priced down by measurement before it runs: the entire stage segment it
 can touch is 0.026 s/update = 0.16 s of a 152 s wall = **0.1%**, against a 16.3%
 requirement. It should not be promoted on the strength of that.
