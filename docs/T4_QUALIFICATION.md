@@ -22,12 +22,13 @@ runs five probes in order and stops on the first failed correctness check:
    rehashed from their bytes, `load_manifest(verify_hashes=True)` checks the
    fingerprint, and `bundle_provenance` binds the exact corpus. Context must be
    1024 and the vocabulary 32000.
-3. **Micro-batch screen from measured peak allocation.** One bounded dense
-   all-block update at each candidate global micro-batch, descending: single T4
-   8, 4, 2, 1 (accumulation 8, 16, 32, 64); paired T4 16, 8, 4, 2. Each screen
-   records per-device peak allocated and reserved bytes (maximum across ranks
-   when paired), masked CE, grad norm, token counts and whether the AMP step
-   skipped. The largest micro-batch whose measured peak stays under the existing
+3. **Micro-batch screen from measured peak allocation.** Two bounded dense
+   all-block updates at each candidate global micro-batch, descending: single T4
+   8, 4, 2, 1 (accumulation 8, 16, 32, 64); paired T4 16, 8, 4, 2. Two updates,
+   not one, expose the steady allocation the timed windows use: a single update
+   under-reports the peak. Each screen records per-device peak allocated and
+   reserved bytes (maximum across ranks when paired), masked CE, grad norm,
+   token counts and whether the AMP step skipped. The largest micro-batch whose measured peak stays under the existing
    **85% device-memory safety margin** is selected. Micro-batch 8 is never
    inherited: if it exceeds the margin or OOMs, 4, 2 or 1 is measured next.
 4. **Process-resume parity before timing.** A full run of 6 updates with

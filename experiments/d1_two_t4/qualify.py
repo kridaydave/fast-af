@@ -52,6 +52,7 @@ MEMORY_MARGIN = 0.85
 JOB_CAP_SECONDS = 1100.0
 PHASE_CAPS = {'hardware': 60, 'screen': 100, 'resume': 480, 'throughput': 300}
 RESUME_STEPS, RESUME_WARMUP, RESUME_KILL_AFTER, RESUME_CHECKPOINT_EVERY = 6, 2, 4, 3
+SCREEN_UPDATES = 2
 
 
 def filehash(path):
@@ -236,7 +237,12 @@ def hardware(out):
 
 
 def screen(bundle, out, micro, backend, world_size):
-    """One bounded dense update at one candidate global micro-batch."""
+    """Two bounded dense updates at one candidate global micro-batch.
+
+    A single update under-reports the peak because the first backward holds
+    only one micro-batch of activations at a time. Two updates expose the
+    steady allocation the timed windows will use.
+    """
     if micro not in CANDIDATES[world_size] or GLOBAL_BATCH % micro or micro % world_size:
         raise ValueError('screen micro-batch is not a candidate for this world size')
     torch.set_num_threads(1)
@@ -273,24 +279,33 @@ def screen(bundle, out, micro, backend, world_size):
                 consumed += targets.numel()
                 processed += inputs.numel() * 2
                 scored += count
+            def one_update():
+                optimizer.zero_grad(set_to_none=True)
+                loss_sum = torch.zeros((), device=d.device)
+                for index, (inputs, targets, mask, count) in enumerate(staged):
+                    with d.sync_context(parallel, index == len(staged) - 1):
+                        with torch.autocast('cuda', dtype=torch.float16):
+                            summed = d.loss(parallel, inputs, targets, mask, 32,
+                                            clean_inputs=targets)
+                            weighted = summed.float() * (d.world_size / scored)
+                        if not d.finite(summed):
+                            raise FloatingPointError('non-finite screen loss')
+                        scaler.scale(weighted).backward()
+                        loss_sum += summed.detach()
+                norm, skipped = optimizer_step(model, optimizer, scheduler, scaler, 1.0)
+                torch.cuda.synchronize(d.device)
+                return norm, skipped, d.loss_sum(loss_sum) / scored
+
             torch.cuda.synchronize(d.device)
             torch.cuda.empty_cache()
             torch.cuda.reset_peak_memory_stats(d.device)
-            started = time.monotonic()
-            optimizer.zero_grad(set_to_none=True)
-            loss_sum = torch.zeros((), device=d.device)
-            for index, (inputs, targets, mask, count) in enumerate(staged):
-                with d.sync_context(parallel, index == len(staged) - 1):
-                    with torch.autocast('cuda', dtype=torch.float16):
-                        summed = d.loss(parallel, inputs, targets, mask, 32, clean_inputs=targets)
-                        weighted = summed.float() * (d.world_size / scored)
-                    if not d.finite(summed):
-                        raise FloatingPointError('non-finite screen loss')
-                    scaler.scale(weighted).backward()
-                    loss_sum += summed.detach()
-            norm, skipped = optimizer_step(model, optimizer, scheduler, scaler, 1.0)
-            torch.cuda.synchronize(d.device)
-            seconds = time.monotonic() - started
+            total_seconds, updates = 0.0, SCREEN_UPDATES
+            for _ in range(updates):
+                begin = time.monotonic()
+                norm, skipped, loss = one_update()
+                total_seconds += time.monotonic() - begin
+            consumed, processed, scored = consumed * updates, processed * updates, scored * updates
+            seconds = total_seconds / updates
             local = [torch.cuda.max_memory_allocated(d.device),
                      torch.cuda.max_memory_reserved(d.device)]
             if d.world_size > 1:
@@ -298,12 +313,12 @@ def screen(bundle, out, micro, backend, world_size):
                 peak = torch.tensor(local, device=d.device)
                 dist.all_reduce(peak, op=dist.ReduceOp.MAX)
                 local = peak.tolist()
-            loss = d.loss_sum(loss_sum) / scored
             if d.rank == 0:
                 (out/f'screen-micro{micro:02d}.json').write_text(json.dumps({
                     'status': 'PASS', 'micro_batch': micro, 'grad_accum': cfg.grad_accum,
                     'per_device_micro': micro // world_size, 'world_size': world_size,
-                    'seconds': seconds, 'consumed': consumed, 'processed': processed,
+                    'updates': updates, 'seconds': seconds, 'consumed': consumed,
+                    'processed': processed,
                     'scored': scored, 'masked_ce': loss, 'grad_norm': norm,
                     'optimizer_step_skipped': bool(skipped), 'finite': math.isfinite(loss),
                     'peak_allocated_bytes': int(local[0]), 'peak_reserved_bytes': int(local[1]),
