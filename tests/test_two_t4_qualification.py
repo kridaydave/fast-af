@@ -255,8 +255,10 @@ def test_prefetch_draws_the_same_micro_batches_as_inline(tmp_path):
                       steps=1, warmup=0)
     loader = ShardLoader(bundle, 'train', 1, 17, False, vocab=32000)
     generator = torch.Generator().manual_seed(1001)
-    inline = [stage_update(cfg, loader, generator, staging='guarded', device='cpu')
-              for _ in range(3)]
+    inline, boundaries = [], []
+    for _ in range(3):
+        boundaries.append(loader.state_dict())
+        inline.append(stage_update(cfg, loader, generator, staging='guarded', device='cpu'))
     loader = ShardLoader(bundle, 'train', 1, 17, False, vocab=32000)
     generator = torch.Generator().manual_seed(1001)
     pipeline = Prefetch(cfg, loader, generator, staging='guarded', device='cpu')
@@ -266,8 +268,11 @@ def test_prefetch_draws_the_same_micro_batches_as_inline(tmp_path):
                (right.consumed, right.processed, right.scored)
         for a, b in zip(left.micro, right.micro):
             assert a[3] == b[3] and all(torch.equal(a[i], b[i]) for i in range(3))
-    # The cursor each update carries is its own boundary, not a live one.
-    assert [row.cursor for row in ahead] == [row.cursor for row in inline]
+    # The cursor each update carries is its own boundary, not a live one: it equals
+    # the inline loader's state as that update started, and the last one is not the
+    # cursor the worker has already walked past.
+    assert [row.cursor for row in ahead] == boundaries
+    assert [(row['sequence'], row['position']) for row in boundaries] == [(0, 0), (2, 0), (0, 1)]
     assert inline[0].cursor is None and ahead[0].cursor is not None
 
 
