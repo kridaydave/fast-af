@@ -1,0 +1,218 @@
+# Dense D1 GPU qualification
+
+This is the exact recipe for turning "dense throughput and process-resume parity
+remain unmeasured" into one bounded session that measures them. The primary
+runtime is **one Colab T4 launched through the Google Colab CLI**; a paired-T4
+run is a documented option with its own command, not the acceptance gate. The
+kit exists on this device; **no GPU job has run it**, so every GPU field stays
+**UNMEASURED** until a real session writes it. Nothing here is a pretraining
+plan and nothing changes a threshold or a training guard.
+
+## What one session measures
+
+One private notebook, one runtime, context 1024, block size 32, global batch 64
+sequences, `chunk-tc` v3 with FP16 autocast and FP32 state when the runtime
+supports `bmm` with FP32 output, otherwise the `chunk` backend. The controller
+runs five probes in order and stops on the first failed correctness check:
+
+1. **Hardware.** Every visible device is `Tesla T4` / capability (7, 5), and the
+   count must equal the requested world size. The JSON records the actual Torch
+   and CUDA versions, `nvidia-smi` and topology text.
+2. **Bundle hashes.** `manifest.json`, every shard and the tokenizer manifest are
+   rehashed from their bytes, `load_manifest(verify_hashes=True)` checks the
+   fingerprint, and `bundle_provenance` binds the exact corpus. Context must be
+   1024 and the vocabulary 32000.
+3. **Micro-batch screen from measured peak allocation.** One bounded dense
+   all-block update at each candidate global micro-batch, descending: single T4
+   8, 4, 2, 1 (accumulation 8, 16, 32, 64); paired T4 16, 8, 4, 2. Each screen
+   records per-device peak allocated and reserved bytes (maximum across ranks
+   when paired), masked CE, grad norm, token counts and whether the AMP step
+   skipped. The largest micro-batch whose measured peak stays under the existing
+   **85% device-memory safety margin** is selected. Micro-batch 8 is never
+   inherited: if it exceeds the margin or OOMs, 4, 2 or 1 is measured next.
+4. **Process-resume parity before timing.** A full run of 6 updates with
+   checkpoints at 3 and 6; an identical run killed with SIGKILL on the real
+   worker tree when update 4 is logged (the launcher, workers and any separate
+   process sessions); a restart from checkpoint 3 through update 6. The checker
+   requires the observed update sequences 1–6, 1–4 and 4–6, no checkpoint 6 from
+   the interrupted run, all updates applied, and exact equality of `step`,
+   `tokens_seen`, `tokens_processed`, `tokens_scored`, optimizer steps, loader
+   cursor, scheduler, scaler and RNG (both ranks' Torch CPU/CUDA states plus the
+   shared corruption generator when paired). Model weights and optimizer tensors
+   must match within the repository's existing 0.003 relative-L2 / 1e-5
+   absolute bounds. A timing result is never produced when resume fails.
+5. **Bounded throughput.** One untimed warmup and three timed windows of two
+   successful updates at the selected micro-batch. Rates are summed token counts
+   divided by summed wall seconds across windows, never an average of rates:
+   processed input tokens/s, consumed corpus tokens/s and scored targets/s, plus
+   per-device peak allocated and reserved memory.
+
+The attempt has a **1,200-second provider cap** and a **1,100-second internal
+phase budget**; the controller refuses a phase whose cap no longer fits, and
+both caps are command-line arguments. Checkpoints are deleted after
+verification. The session writes one `run/qualification.json`, per-phase logs,
+and `d1-dense-evidence.zip`.
+
+## Accept and reject thresholds
+
+These are the existing project thresholds, not new ones:
+
+| Processed input tokens/s | Verdict |
+| ---: | --- |
+| **≥ 13,000** | `PASS`, green band reached. Still a short screen, not production P0. |
+| **6,000 – 13,000** | `PASS` on the stop threshold, `ABOVE_STOP_BELOW_GREEN_BAND`. |
+| **< 6,000** | `REJECT_BELOW_STOP_THRESHOLD`: do not select this configuration. |
+
+Additional hard gates: resume continuity `PASS`; every timed update applied (no
+AMP skip); measured peak allocation under 85% of device memory at the selected
+micro-batch; device count matches world size and every device is T4/SM75; bundle
+hashes valid. A failed gate ends the session as `FAIL` with the failing phase's
+log. A single-T4 pass says nothing about paired-T4 throughput or scaling.
+
+## What Kriday runs
+
+Locally, with the verified training-v1 corpus:
+
+```bash
+cd /path/to/fast-af
+uv venv --python 3.13 .venv
+uv pip install --python .venv/bin/python -r requirements-data.txt
+uv pip install --python .venv/bin/python torch --index-url https://download.pytorch.org/whl/cpu
+uv pip install --python .venv/bin/python pytest ruff pyright
+
+# Logic only, no GPU: parser, selection, kill-tree and checkpoint comparison.
+python -m pytest tests/test_two_t4_qualification.py tests/test_parallel_resume_checker.py -q
+python -m experiments.d1_two_t4.dry_run
+
+# A verified 128/32-sequence byte-prefix; the real corpus is only read.
+python scripts/build_probe_bundle.py \
+  --corpus /path/to/training-v1/final --out /path/to/probe-bundle \
+  --train-sequences 128 --validation-sequences 32
+
+# Self-contained notebook: sources and bundle embedded, no internet, no secrets.
+python -m experiments.d1_two_t4.package --bundle /path/to/probe-bundle \
+  --out /path/to/packaged-notebook
+```
+
+Then, on the primary Colab T4 runtime:
+
+```bash
+uv tool install google-colab-cli
+colab new -s d1-qual --gpu T4
+colab exec -s d1-qual -f /path/to/packaged-notebook/d1-dense-qualification.ipynb
+colab download -s d1-qual /content/d1-dense-qualification/d1-dense-evidence.zip \
+  ./d1-dense-evidence.zip
+colab log -s d1-qual -o d1-session.ipynb
+colab stop -s d1-qual
+```
+
+The notebook's only settings are the bundle path and the two session caps
+(`ATTEMPT_CAP`, `JOB_CAP`); nothing else needs editing. If `colab new` cannot
+allocate a T4, that is a provider fact: record it and retry later. Do not
+substitute CPU, single-T4 throughput for a paired-T4 claim, or a Colab timing
+for a Kaggle one.
+
+**Paired-T4 option** (not the acceptance gate): start a runtime that exposes two
+T4s, set `WORLD_SIZE = 2` in the launch cell, and run the same notebook. The
+session cost is still counted once per runtime hour, not twice. The Kaggle
+variant is packaged with `--owner YOUR_KAGGLE_USERNAME`, which also writes
+`kernel-metadata.json` for `kaggle kernels push -p ... --accelerator
+NvidiaTeslaT4 --timeout 1200`.
+
+## Session length and quota cost
+
+- **One session:** provider cap 1,200 s, internal budget 1,100 s, so **20
+  minutes = 0.3333 GPU-enabled session hours per attempt**. On Kaggle both T4s
+  run inside the same hours; the weekly allowance is not divided by two.
+  `gpu_seconds` in raw reports counts participating devices and is a different
+  metric from session hours.
+- Charge the attempt once against the window it starts in: replace any local
+  reservation with the provider reservation when the job is allocated, never
+  subtract both. Colab usage is separate from the Kaggle ledger, which stays
+  with the thread that owns it.
+- Phase durations are **ESTIMATE**, not measurements, until a real session
+  writes them: hardware ≤ 60 s, each screen ≤ 100 s, resume ≤ 480 s, throughput
+  ≤ 300 s, total ≤ 1,100 s. A phase that hits a cap reports `SKIP_BUDGET` or
+  `FAIL` with its log; it is not a pass.
+
+## Evidence and JSON schema
+
+Notebook output: `d1-dense-evidence.zip` with `qualification.json`,
+`phases.json`, `screens.json`, `resume.json`, `throughput.json` and each phase's
+`.log`. Keep the zip's SHA-256 beside the source commit it recorded.
+
+`qualification.json` is stable for a later research thread:
+
+| Path | Type | Meaning |
+| --- | --- | --- |
+| `schema` | str | `d1-dense-qualification/v1` |
+| `status` | str | `RUNNING`, `PASS`, `REJECT_BELOW_STOP_THRESHOLD`, `FAIL` |
+| `metrics` | object | Flat summary; the only block most consumers need |
+| `metrics.selected_micro_batch`, `.grad_accum` | int | Measured choice, global micro-batch and accumulation |
+| `metrics.processed_input_tokens_per_second` | float | Prefix + active tokens over timed wall seconds |
+| `metrics.consumed_corpus_tokens_per_second` | float | Loader tokens over the same seconds |
+| `metrics.scored_targets_per_second` | float | Masked targets contributing to loss |
+| `metrics.peak_allocated_bytes_per_device`, `.peak_reserved_bytes_per_device` | int | Torch peaks, max across ranks |
+| `metrics.resume_exact`, `.resume_tokens_seen`, `.resume_optimizer_steps`, `.resume_rng_equal` | bool/int | Continuity verdict and exact counters |
+| `metrics.band`, `.verdict` | str | Threshold band and overall status |
+| `screen.candidates` | list | Every measured candidate: status, peaks, seconds, skips |
+| `screen.rejected` | list | Candidates rejected by margin, skip or OOM |
+| `resume` | object | `checks`, `failed`, `update_sequences`, `checkpoint_boundary`, per-run `steps`/`seconds`/`exit_code`, `world_size` |
+| `throughput.windows` | int | Timed windows (3); raw windows stay in `throughput.json` |
+| `phases` | list | Each phase's status, exit code, seconds and cap |
+| `source_sha256` | object | SHA-256 of every delivered kit or training script |
+| `bundle` | object | Manifest fingerprint, shard and tokenizer hashes |
+| `unmeasured` | list | What a pass still does not qualify |
+
+Programmatic read:
+
+```bash
+python -c "import json;d=json.load(open('qualification.json'));print(json.dumps(d['metrics'],indent=2))"
+```
+
+Commit the inspected result under `.verify/d1-two-t4-dense/kit/<UTC-date>/` and
+update [the measurement record](../.verify/d1-two-t4-dense/README.md) with the
+measured values, the source hashes the notebook printed, and the verdict. The
+CPU dry run lives at [kit-dry-run.json](../.verify/d1-two-t4-dense/kit-dry-run.json);
+it is labelled a logic check and is not CUDA, T4, throughput or resume evidence.
+
+## Fields that stay UNMEASURED until a real session fills them
+
+Every row is a placeholder; the command reads the notebook's own output, never
+a report or an earlier run.
+
+| Field | Status | Command that fills it |
+| --- | --- | --- |
+| `selected_micro_batch`, `grad_accum` | **UNMEASURED** | `python -c "import json;print(json.load(open('qualification.json'))['screen']['selection'])"` |
+| per-device peak allocated / reserved bytes | **UNMEASURED** | `python -c "import json;m=json.load(open('qualification.json'))['metrics'];print(m['peak_allocated_bytes_per_device'],m['peak_reserved_bytes_per_device'])"` |
+| processed input tokens/s | **UNMEASURED** | `python -c "import json;print(json.load(open('qualification.json'))['metrics']['processed_input_tokens_per_second'])"` |
+| consumed corpus tokens/s | **UNMEASURED** | same file, `['metrics']['consumed_corpus_tokens_per_second']` |
+| scored targets/s | **UNMEASURED** | same file, `['metrics']['scored_targets_per_second']` |
+| resume verdict, killed boundary, counters, RNG | **UNMEASURED** | `python -c "import json;print(json.load(open('qualification.json'))['resume'])"` |
+| phase wall seconds | **UNMEASURED** | `python -c "import json;print(json.load(open('qualification.json'))['phases'])"` |
+| overall verdict and band | **UNMEASURED** | `python -c "import json;print(json.load(open('qualification.json'))['verdict'])"` |
+
+A `PASS` still leaves **UNMEASURED**: trained-model quality, coherent
+conversation, long-run AMP stability beyond six resume updates, full-corpus
+validation latency, checkpoint upload/retention, production P0 confidence
+intervals, cross-stack bitwise determinism, and two-T4 scaling unless
+`world_size` was 2. Those are separate experiments with their own budgets.
+
+## What changed in delivered code
+
+- `experiments/d1_two_t4/qualify.py`: controller and its `hardware` and `screen`
+  phases, micro-batch selection from measured peak allocation, resume execution
+  for one or two ranks, continuity comparison, flat `metrics` block and the
+  single evidence JSON.
+- `experiments/d1_two_t4/dry_run.py`: local CPU logic check.
+- `experiments/d1_two_t4/package.py`: builds the self-contained Colab notebook
+  (and Kaggle kernel metadata for the paired option).
+- `tests/test_two_t4_qualification.py`: selection, aggregation, exact-continuity
+  drift detection and notebook packaging.
+- `scripts/check_d1_parallel.py`: `resume_check` accepts the selected
+  micro-batch, accumulation, steps, kill point, checkpoint interval and bundle
+  path, and reports the observed sequences, boundary, counters, optimizer steps
+  and RNG equality. Defaults remain the frozen single-T4 check; no tolerance was
+  widened.
+
+`scripts/train_diffusion.py` is unchanged, and `--p1` remains blocked.

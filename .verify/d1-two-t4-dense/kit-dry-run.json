@@ -1,0 +1,73 @@
+{
+  "schema": "d1-two-t4-dry-run/v1",
+  "status": "PASS",
+  "scope": "CPU logic check of parsing, micro-batch selection, kill-tree and checkpoint comparison; no GPU, CUDA, T4, throughput or quality measurement",
+  "python": "3.13.18",
+  "torch": "2.15.0+cpu",
+  "checks": {
+    "parsing": {
+      "status": "PASS",
+      "parsed_steps": [
+        1,
+        2,
+        3
+      ]
+    },
+    "selection": {
+      "status": "PASS",
+      "selected_micro": 8,
+      "margin": 0.85,
+      "aggregate_processed_tokens_per_second": 11666.666666666666
+    },
+    "kill_tree": {
+      "status": "PASS",
+      "exit_code": -9,
+      "worker_session_separate": true,
+      "heartbeat_frozen": true
+    },
+    "tiny_resume": {
+      "status": "PASS",
+      "world_size": 1,
+      "device": "cpu",
+      "interrupted_steps": [
+        1,
+        2,
+        3,
+        4
+      ],
+      "restarted_steps": [
+        4,
+        5,
+        6
+      ],
+      "tokens_seen": 48,
+      "optimizer_steps": 6,
+      "continuity_checks": {
+        "step": true,
+        "tokens_seen": true,
+        "tokens_processed": true,
+        "tokens_scored": true,
+        "optimizer_steps": true,
+        "loader": true,
+        "scheduler": true,
+        "scaler": true,
+        "corruption_rng": true,
+        "cpu_cuda_rng": true,
+        "update_sequences": true,
+        "checkpoint_boundary": true,
+        "model_weights": true,
+        "optimizer_state": true
+      },
+      "detected_drift": {
+        "counts": [
+          "tokens_seen"
+        ],
+        "rng": [
+          "cpu_cuda_rng"
+        ]
+      },
+      "note": "tiny CPU model; logic check only, not two-T4 resume evidence"
+    }
+  },
+  "wall_seconds": 62.83658283399973
+}

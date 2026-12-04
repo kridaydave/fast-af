@@ -1,5 +1,8 @@
 {
   "include": [
+    "experiments/d1_two_t4/dry_run.py",
+    "experiments/d1_two_t4/package.py",
+    "experiments/d1_two_t4/qualify.py",
     "scripts/benchmark_d1_parallel.py",
     "scripts/build_probe_bundle.py",
     "scripts/check_d1_cache_long.py",

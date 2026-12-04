@@ -11,6 +11,26 @@ Each attempt has a 1,200-second provider runtime cap and a 1,100-second internal
 phase budget. These are qualification jobs, not long pretraining. Kaggle quota
 is charged in GPU-enabled session wall time, not multiplied by two devices.
 
+## Dense qualification kit (2026-12-04)
+
+The executable kit and its exact steps are
+[docs/T4_QUALIFICATION.md](../../docs/T4_QUALIFICATION.md). The primary runtime
+is now one Colab T4 launched through the Colab CLI; the paired-T4 path is a
+documented option, not the acceptance gate. The kit verifies bundle hashes,
+selects the global micro-batch from measured peak allocation under the existing
+85% device-memory margin, kills the real worker tree after update 4, restarts
+from checkpoint 3, requires exact continuation of update/checkpoint boundaries,
+token counters, optimizer steps and RNG, and only then times throughput against
+the 6,000 processed-token/s stop threshold and 13,000 green band.
+
+`kit-dry-run.json` records the CPU logic check on a tiny real model: buffered
+multiline log parsing, selection from synthetic peak rows, a nested worker in
+its own session killed by SIGKILL, and full/restarted checkpoint equality plus
+detected counter and RNG drift. It is **not** CUDA, T4, throughput or resume
+evidence. No GPU session has run the kit, so dense single- and two-T4
+throughput, per-device memory and process-resume parity remain **UNMEASURED**.
+The queued version-3 status above is unchanged by this local work.
+
 ## Runtime and checks
 
 The first two attempts ran on actual Tesla T4 ×2 / SM75, Torch 2.11.0+cu130 and

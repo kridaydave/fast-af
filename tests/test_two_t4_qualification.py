@@ -1,0 +1,169 @@
+import ast
+import json
+from pathlib import Path
+import re
+
+import torch
+
+from experiments.d1_two_t4.package import NOTEBOOK, package
+from experiments.d1_two_t4.qualify import (continuity, rng_state_equal, select_micro,
+                                           summarize_windows)
+from scripts.prepare_corpus import filehash, write_manifest
+from scripts.train_diffusion import SPECIAL_IDS
+
+
+def fake_bundle(root):
+    """A tiny bundle with the real context-1024 / 32000-vocabulary shape."""
+    root.mkdir()
+    splits = {}
+    for name, sequences in (('train', 2), ('validation', 1)):
+        tokens = sequences * 1024
+        path = root / f'{name}-00000.u16'
+        path.write_bytes(b'\x01\x00' * tokens)
+        splits[name] = {'shards': [{'path': path.name, 'tokens': tokens,
+                                    'sequences': sequences, 'sha256': filehash(path)}],
+                        'tokens': tokens, 'sequences': sequences}
+    write_manifest(root / 'manifest.json', {
+        'schema': 'training-mixture/v1', 'seq_len': 1024, 'dtype': '<u2',
+        'special_ids': SPECIAL_IDS, 'splits': splits})
+    write_manifest(root / 'tokenizer_manifest.json', {
+        'schema': 'tokenizer/v1', 'vocab_size': 32000, 'special_ids': SPECIAL_IDS})
+    return root
+
+
+def test_select_micro_uses_measured_peak_allocation_not_an_inherited_batch():
+    total = 15_000_000_000
+    rows = [{'micro_batch': 16, 'status': 'PASS', 'peak_allocated_bytes': int(0.95 * total),
+             'optimizer_step_skipped': False},
+            {'micro_batch': 8, 'status': 'PASS', 'peak_allocated_bytes': int(0.71 * total),
+             'optimizer_step_skipped': False},
+            {'micro_batch': 4, 'status': 'PASS', 'peak_allocated_bytes': int(0.41 * total),
+             'optimizer_step_skipped': False}]
+    chosen = select_micro(rows, total, world_size=2)
+    assert chosen['micro_batch'] == 8 and chosen['grad_accum'] == 8
+    assert chosen['per_device_micro'] == 4 and chosen['global_batch'] == 64
+    single = select_micro(rows, total)
+    assert single['micro_batch'] == 8 and single['per_device_micro'] == 8
+    assert single['world_size'] == 1
+    assert [row['micro_batch'] for row in chosen['rejected']] == [4, 16]
+    assert chosen['peak_allocated_bytes'] == int(0.71 * total)
+
+
+def test_select_micro_refuses_skipped_oom_or_over_margin_screens():
+    total = 15_000_000_000
+    for rows in ([{'micro_batch': 8, 'status': 'PASS', 'peak_allocated_bytes': 1,
+                   'optimizer_step_skipped': True}],
+                 [{'micro_batch': 8, 'status': 'OOM'}],
+                 [{'micro_batch': 8, 'status': 'PASS', 'peak_allocated_bytes': total,
+                   'optimizer_step_skipped': False}]):
+        try:
+            select_micro(rows, total)
+        except ValueError:
+            continue
+        raise AssertionError(f'selection accepted {rows}')
+
+
+def test_summarize_windows_divides_summed_counts_by_summed_seconds():
+    windows = [{'seconds': 2.0, 'consumed': 30000, 'processed': 20000, 'scored': 500,
+                'skipped': 0, 'peak_allocated_per_rank': 3, 'peak_reserved_per_rank': 4},
+               {'seconds': 4.0, 'consumed': 60000, 'processed': 50000, 'scored': 1000,
+                'skipped': 0, 'peak_allocated_per_rank': 5, 'peak_reserved_per_rank': 6}]
+    summary = summarize_windows(windows)
+    assert abs(summary['processed_tokens_per_second'] - 70000 / 6) < 1e-9
+    assert summary['band'] == 'ABOVE_STOP_BELOW_GREEN_BAND'
+    assert summary['peak_allocated_bytes'] == 5
+
+
+def payload(tokens_seen=640, optimizer_steps=6):
+    return {
+        'step': 6, 'tokens_seen': tokens_seen, 'tokens_processed': 512,
+        'tokens_scored': 64, 'loader': {'epoch': 0, 'position': 0, 'sequence': 0},
+        'scheduler': {'last_epoch': optimizer_steps}, 'scaler': {'scale': 8.0},
+        'corruption_rng': torch.tensor([3, 4], dtype=torch.int64),
+        'rng': {'torch': torch.tensor([7], dtype=torch.int64), 'cuda': None},
+        'distributed': {'ranks': [{'cpu': torch.tensor([1]), 'cuda': torch.tensor([2])},
+                                  {'cpu': torch.tensor([5]), 'cuda': torch.tensor([6])}]},
+        'model': {'w': torch.ones(2)},
+        'optimizer': {'state': {0: {'exp_avg': torch.ones(2)}}},
+    }
+
+
+def test_continuity_requires_exact_counters_boundaries_and_rng():
+    sequences = {'full': [1, 2, 3, 4, 5, 6], 'interrupted': [1, 2, 3, 4],
+                 'restarted': [4, 5, 6]}
+    boundary = {'interrupted_last': 'checkpoint-000003.pt',
+                'interrupted_completed_exists': False,
+                'restarted_final': 'checkpoint-000006.pt'}
+    report = continuity(payload(), payload(), sequences, boundary)
+    assert report['status'] == 'PASS' and report['failed'] == []
+    assert report['rng_equal'] and report['tokens_seen'] == 640
+    assert continuity(payload(), payload(tokens_seen=641), sequences)['failed'] == ['tokens_seen']
+    assert continuity(payload(), payload(optimizer_steps=5), sequences)['failed'] == [
+        'optimizer_steps', 'scheduler']
+    single = {key: value for key, value in payload().items()
+              if key not in ('distributed', 'corruption_rng')}
+    assert continuity(single, single, sequences)['status'] == 'PASS'
+    assert continuity(single, {**single, 'rng': {'torch': torch.tensor([9]), 'cuda': None}},
+                      sequences)['failed'] == ['cpu_cuda_rng']
+    shifted = {'full': [1, 2, 3, 4, 5, 6], 'interrupted': [1, 2, 3],
+               'restarted': [4, 5, 6]}
+    assert continuity(payload(), payload(), shifted)['failed'] == ['update_sequences']
+    assert continuity(payload(), payload(), sequences, {**boundary, 'interrupted_last':
+                                                        'checkpoint-000006.pt'})['failed'] == [
+        'checkpoint_boundary']
+
+
+def test_package_embeds_sources_and_a_verified_bundle_in_one_notebook(tmp_path):
+    import base64
+    import io
+    import zipfile
+
+    bundle = fake_bundle(tmp_path / 'bundle')
+    out = package(bundle, tmp_path / 'package', 'kridaydave')
+    notebook = json.loads((out / NOTEBOOK).read_text())
+    assert notebook['nbformat'] == 4 and len(notebook['cells']) == 4
+    for cell in notebook['cells']:
+        if cell['cell_type'] == 'code':
+            compile(''.join(cell['source']), '<notebook cell>', 'exec')
+    metadata = json.loads((out / 'kernel-metadata.json').read_text())
+    assert metadata['enable_gpu'] is True and metadata['enable_internet'] is False
+    assert metadata['machine_shape'] == 'NvidiaTeslaT4'
+    assert metadata['is_private'] is True
+    assert notebook['metadata']['colab']['gpuType'] == 'T4'
+    encoded = re.search(r"b64decode\(('(?:[^'\\]|\\.)*')\)",
+                        ''.join(notebook['cells'][1]['source'])).group(1)
+    archive = zipfile.ZipFile(io.BytesIO(base64.b64decode(ast.literal_eval(encoded))))
+    names = set(archive.namelist())
+    assert {'scripts/train_diffusion.py',
+            'experiments/d1_two_t4/qualify.py',
+            'probe-bundle/manifest.json',
+            'probe-bundle/tokenizer_manifest.json'} <= names
+    manifest = json.loads((out / 'package.json').read_text())
+    assert manifest['bundle']['seq_len'] == 1024
+    assert manifest['sources']['experiments/d1_two_t4/qualify.py'] == filehash(
+        Path(__file__).resolve().parents[1] / 'experiments/d1_two_t4/qualify.py')
+
+
+def test_synthetic_fixture_is_labelled_and_reads_back(tmp_path):
+    from experiments.d1_two_t4.synthetic_bundle import build
+    from scripts.train_diffusion import ShardLoader, load_manifest, bundle_vocab
+
+    bundle = tmp_path / 'fixture'
+    build(bundle, train_sequences=8, validation_sequences=4)
+    meta = load_manifest(bundle, verify_hashes=True)
+    assert meta['scope'] == 'synthetic-qualification-fixture'
+    assert bundle_vocab(bundle) == 32000 and meta['seq_len'] == 1024
+    batch = next(ShardLoader(bundle, 'train', 2, 11, True, vocab=32000))
+    assert batch.shape == (2, 1024) and int(batch.min()) >= 5
+
+
+def test_rng_state_comparison_handles_cuda_device_lists():
+    assert rng_state_equal(None, None)
+    assert not rng_state_equal(torch.tensor([1]), None)
+    assert rng_state_equal(torch.tensor([1, 2]), torch.tensor([1, 2]))
+    assert not rng_state_equal(torch.tensor([1, 2]), torch.tensor([1, 3]))
+    left = [torch.tensor([1]), torch.tensor([2])]
+    right = [torch.tensor([1]), torch.tensor([2])]
+    assert rng_state_equal(left, right)
+    assert not rng_state_equal(left, [torch.tensor([1]), torch.tensor([9])])
+    assert not rng_state_equal(left, [torch.tensor([1])])
