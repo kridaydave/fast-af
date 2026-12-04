@@ -107,7 +107,10 @@ are not the record. Kaggle quota was not touched; Colab usage is separate.
 
 Raw report with hashes and per-phase logs:
 [.verify/d1-two-t4-dense/kit/2026-12-04](../.verify/d1-two-t4-dense/kit/2026-12-04/),
-with the earlier run at `pre-pooling-fix/`. The record's own `source_commit` is
+with the earlier run at `pre-pooling-fix/`. In that retained raw file,
+`timing_accounting.untimed_seconds` is the non-warmup remainder (0.007 s); the
+record's `metrics.untimed_seconds` is the whole untimed region (23.26 s) and the
+code now names the remainder `other_untimed_seconds`. The record's own `source_commit` is
 the branch head; the base is `master` `84081bc`.
 
 ## Pooling rule (frozen before the next run)
@@ -224,7 +227,8 @@ Notebook output: `d1-dense-evidence.zip` with `qualification.json`,
 | `metrics.processed_input_tokens_per_second_pooling` | str | `wall_seconds` (short session) or `timed_windows` (long session) |
 | `metrics.processed_input_tokens_per_second_steady_windows`, `.processed_input_tokens_per_second_wall` | float | Both poolings, always reported |
 | `metrics.band` / `.bands` | str / object | Band under the gate, and each pooling's band |
-| `metrics.warmup_seconds`, `.timed_seconds`, `.untimed_seconds` | float | Measured overhead accounting |
+| `metrics.warmup_seconds`, `.timed_seconds`, `.untimed_seconds` | float | Measured overhead accounting; `untimed_seconds` is wall minus timed, warmup included |
+| `throughput.timing_accounting` | object | `warmup_seconds`, `timed_seconds`, `other_untimed_seconds` (barrier, synchronize, report writes) |
 | `metrics.gate_rule` | str | The frozen pooling rule |
 | `metrics.consumed_corpus_tokens_per_second` | float | Loader tokens over the same seconds |
 | `metrics.scored_targets_per_second` | float | Masked targets contributing to loss |

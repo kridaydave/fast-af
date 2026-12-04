@@ -146,7 +146,7 @@ def measure(d, bundle, output, micro, backend, fused, mode, warmup, window_updat
                   warmup_seconds=warmup_seconds,
                   timing_accounting={'warmup_seconds': warmup_seconds,
                                      'timed_seconds': timed_seconds,
-                                     'untimed_seconds': wall_seconds - warmup_seconds - timed_seconds},
+                                     'other_untimed_seconds': wall_seconds - warmup_seconds - timed_seconds},
                   final_scale=scaler.get_scale())
     if d.rank == 0:
         Path(output).write_text(json.dumps(result, indent=2) + '\n')
