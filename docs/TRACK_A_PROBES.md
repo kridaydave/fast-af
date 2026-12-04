@@ -106,7 +106,7 @@ uv pip install --python .venv/bin/python pytest pyyaml            # pytest 9.2.0
 uv pip install --python .venv/bin/python numpy                    # numpy 2.5.5, then pinned back by the next line
 uv pip install --python .venv/bin/python -r requirements-data.txt  # numpy 2.5.4, tokenizers 0.23.3, datasets 5.1.0,
                                                                   # huggingface-hub 2.2.0, pyarrow 26.0.0
-uv pip install --python .venv/bin/python safetensors==0.8.0       # NOT in any requirements file; see below
+uv pip install --python .venv/bin/python -r requirements-test.txt   # safetensors==0.8.0; see below
 ```
 
 `torch.cuda.is_available()` is False, so the probes ran CPU only. The probes
@@ -121,11 +121,13 @@ which produced failures in this venv that had nothing to do with the code:
   `ModuleNotFoundError: No module named 'tokenizers'`. Without `safetensors`, two
   test modules fail at import and the session reports 9. Neither is a grad-mode
   failure, and neither count belongs beside a suite result.
-- **`safetensors==0.8.0` is an unpinned addition.** No requirements file lists it;
-  the smoldlm test modules import it. It is pinned here, in the version the green
-  used, because a suite result that depends on an undocumented install is not a
-  result anyone can reproduce. It belongs in a test requirements file if the suite
-  keeps needing it — that is a separate decision from this probe record.
+- **`safetensors==0.8.0` is pinned in `requirements-test.txt`.** No other
+  requirements file lists it; the smoldlm test modules import it, so it is a
+  test-side dependency and it lives with the test-side dependencies, with the
+  reason at the top of that file and a version the green used. A suite result that
+  depends on an undocumented install is not a result anyone can reproduce.
+  `docs/T4_QUALIFICATION.md` installs the same file, so the two reproduce blocks
+  cannot drift apart.
 
 ## Reproducing
 

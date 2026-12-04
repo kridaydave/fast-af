@@ -160,6 +160,7 @@ Locally, with the verified training-v1 corpus:
 cd /path/to/fast-af
 uv venv --python 3.13 .venv
 uv pip install --python .venv/bin/python -r requirements-data.txt
+uv pip install --python .venv/bin/python -r requirements-test.txt
 uv pip install --python .venv/bin/python torch --index-url https://download.pytorch.org/whl/cpu
 uv pip install --python .venv/bin/python pytest ruff pyright
 
