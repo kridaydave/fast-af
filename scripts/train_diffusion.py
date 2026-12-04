@@ -23,7 +23,7 @@ import random
 import shlex
 import subprocess
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -369,6 +369,7 @@ class StagedUpdate:
     scored: int
     stage_seconds: float
     segments: dict
+    cursor: dict | None = None
 
 
 def stage_update(cfg, loader, corruption, *, staging='guarded', device=None,
@@ -425,6 +426,50 @@ def stage_update(cfg, loader, corruption, *, staging='guarded', device=None,
                         stage_seconds=clock() - begin,
                         segments={'ids': ids_seconds, 'mask': mask_seconds,
                                   'count': count_seconds})
+
+
+class Prefetch:
+    """Stage one update ahead on a worker thread, drawing the same order.
+
+    The worker builds update N+1 while update N computes, so every update sees the
+    micro-batches it would have built inline: the same ids, the same masks, the
+    same counts, drawn in the same order by one thread. Each staged update carries
+    the loader cursor as of its own start, so a caller that checkpoints binds the
+    boundary instead of reading the live, one-update-ahead cursor.
+
+    The worker is a daemon and the queue holds one update, so a caller that stops
+    consuming blocks it rather than growing memory; process exit ends it.
+    """
+
+    def __init__(self, cfg, loader, corruption, *, staging='guarded', device=None):
+        import queue
+        import threading
+        self._queue = queue.Queue(maxsize=1)
+        self._error = None
+        device = device if device is not None else cfg.device
+
+        def work():
+            context = (torch.cuda.device(device) if str(device).startswith('cuda')
+                       else nullcontext())
+            try:
+                with context:
+                    while True:
+                        cursor = loader.state_dict()
+                        staged = stage_update(cfg, loader, corruption, staging=staging,
+                                              device=device)
+                        self._queue.put(replace(staged, cursor=cursor))
+            except BaseException as error:  # raised again on the consumer's thread
+                self._error = error
+                self._queue.put(None)
+
+        self._thread = threading.Thread(target=work, daemon=True)
+        self._thread.start()
+
+    def next(self):
+        item = self._queue.get()
+        if item is None:
+            raise RuntimeError(f'prefetch staging failed: {self._error}')
+        return item
 
 
 def masked_cross_entropy(logits, targets, loss_mask, reduction='mean'):
@@ -531,6 +576,12 @@ class TrainConfig:
     # measured as a candidate and does not become the default until a session
     # shows it clears the gate.
     staging: str = 'guarded'
+    # Inductor reorders reductions, so a compiled run is a changed configuration:
+    # its checkpoints carry a different hash and its numerics need their own
+    # requalification. Off by default and absent from the hash when off, which
+    # keeps every recorded checkpoint resumable.
+    torch_compile: bool = False
+    compile_mode: str = 'default'
     p1: bool = False
     verify_hashes: bool = False
     retention_keep_last: int = 0
@@ -562,6 +613,8 @@ CONFIG_HASH_EXCLUDE = ('out', 'verify_hashes', 'retention_keep_last', 'retention
                        # checkpoint: `test_staging_moves_the_same_ids_and_masks`
                        # pins ids, masks, counts and loss equal.
                        'staging')
+# `torch_compile` is NOT excluded: it is numerics-relevant. It is dropped from the
+# payload only when off, which keeps every recorded checkpoint's hash intact.
 
 
 def config_hash_of(cfg):
@@ -571,6 +624,9 @@ def config_hash_of(cfg):
         del payload['fused_optimizer']
     if payload['world_size'] == 1:
         del payload['world_size']
+    if not payload['torch_compile']:
+        del payload['torch_compile']
+        del payload['compile_mode']
     if payload['d1_supervision'] == 'frontier':
         del payload['d1_supervision']
     return digest(canonical(payload).encode())
@@ -639,8 +695,10 @@ def _validate(cfg):
     _validate_controls(cfg)
     if cfg.d1_supervision not in ('frontier', 'all-blocks'):
         raise ValueError('d1_supervision must be frontier or all-blocks')
-    if cfg.staging not in ('guarded', 'fast'):
-        raise ValueError('staging must be guarded or fast')
+    if cfg.staging not in ('guarded', 'fast', 'prefetch', 'prebuilt'):
+        raise ValueError('staging must be guarded, fast, prefetch or prebuilt')
+    if cfg.compile_mode not in ('default', 'max-autotune'):
+        raise ValueError('compile_mode must be default or max-autotune')
     if cfg.d1_supervision == 'all-blocks' and (cfg.profile != 'd1' or cfg.gdn_backend == 'fla'):
         raise ValueError('all-block supervision requires D1 with torch, chunk or chunk-tc backend')
     if type(cfg.world_size) is not int or cfg.world_size not in (1, 2):
@@ -1096,6 +1154,11 @@ def _train(cfg, resume, log, distributed, controls):
         torch.cuda.manual_seed_all(cfg.seed)
     model = build_model(cfg, vocab, seq_len)
     model.to(device)
+    if cfg.torch_compile:
+        # Compiled here, before wrap and optimizer, so one set of parameters is
+        # both trained and checkpointed. Inductor compiles on the first forward,
+        # which is the untimed warmup update, never a timed window.
+        model = torch.compile(model, mode=cfg.compile_mode)
     params = sum(p.numel() for p in model.parameters())
     backend = backend_info(cfg.gdn_backend) if cfg.profile == 'd1' else None
     log(json.dumps({'model': cfg.profile, 'params': params, 'backend': backend,

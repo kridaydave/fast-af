@@ -62,10 +62,23 @@ RECORD_PROCESSED_TOKENS_PER_SECOND = 5171.927727988421
 # guarded path under the expandable-segments allocator. None changes the model,
 # objective, corpus, tokenizer, global batch or micro-batch.
 THROUGHPUT_CANDIDATES = (
-    {'name': 'guard', 'staging': 'guarded', 'allocator': None, 'profile': True},
-    {'name': 'fast', 'staging': 'fast', 'allocator': None, 'profile': False},
-    {'name': 'alloc', 'staging': 'guarded', 'allocator': 'expandable_segments:True',
-     'profile': False})
+    # `compiled` is the compute lever: 99.66% of a timed update is compute, and
+    # Inductor reorders reductions, so its numerics are a changed configuration
+    # that needs its own requalification - never bit-identical, and the accepted
+    # tolerance is stated in docs/T4_OVERHEAD_ATTRIBUTION.md before the run.
+    {'name': 'compiled', 'staging': 'guarded', 'compile': True, 'allocator': None,
+     'profile': True},
+    {'name': 'prefetch', 'staging': 'prefetch', 'compile': False, 'allocator': None,
+     'profile': False},
+    # Control, never a candidate: one staged update reused for every window, so it
+    # trains on the same 131,072 tokens six times. That measures a different
+    # workload, not this one faster; its rate is never a throughput result.
+    {'name': 'prebuilt-repeated', 'staging': 'prebuilt', 'compile': False,
+     'allocator': None, 'profile': False, 'candidate': False})
+# The baseline the candidates are compared against: today's shipped path.
+BASELINE_CANDIDATE = 'guard'
+BASELINE_SPEC = {'name': 'guard', 'staging': 'guarded', 'compile': False, 'allocator': None,
+                 'profile': True}
 # The gate verdict stays on the shipped training path until a candidate is
 # measured and promoted; every candidate still reports its own verdict.
 DEFAULT_CANDIDATE = 'guard'
@@ -538,11 +551,17 @@ def summarize_candidate(spec, benchmark, total_memory, baseline=None):
     summary = summarize_windows(benchmark['windows'], benchmark.get('wall_seconds'),
                                 benchmark.get('warmup_seconds'))
     gate = summary['processed_tokens_per_second']
+    candidate = spec.get('candidate', True)
+    numerics = ('bit-identical: the same ids, masks, counts and arithmetic'
+                if spec['allocator'] is None else
+                'bit-identical arithmetic under a different allocator')
+    if spec.get('compile'):
+        numerics = ('changed configuration: Inductor reorders reductions, so this is '
+                    'equivalent only within the stated tolerance and needs its own '
+                    'requalification')
     row = {'name': spec['name'], 'staging': spec['staging'], 'allocator': spec['allocator'],
-           'status': 'PASS',
-           'numerics': ('bit-identical: the same ids, masks, counts and arithmetic'
-                        if spec['allocator'] is None
-                        else 'bit-identical arithmetic under a different allocator'),
+           'compile': bool(spec.get('compile')), 'status': 'PASS', 'candidate': candidate,
+           'numerics': numerics,
            'processed_input_tokens_per_second': gate,
            'processed_input_tokens_per_second_pooling': summary['pooling'],
            'processed_input_tokens_per_second_steady_windows':
@@ -550,7 +569,9 @@ def summarize_candidate(spec, benchmark, total_memory, baseline=None):
            'processed_input_tokens_per_second_wall':
                (summary['wall']['processed_tokens_per_second'] if summary['wall'] else None),
            'band': summary['band'], 'bands': summary['bands'],
-           'clears_stop': gate >= STOP_PROCESSED_TOKENS_PER_SECOND,
+           'clears_stop': (gate >= STOP_PROCESSED_TOKENS_PER_SECOND) if candidate else None,
+           'gate_verdict': ('not a candidate: reused tokens, different workload'
+                            if not candidate else summary['band']),
            'delta_vs_record': gate - RECORD_PROCESSED_TOKENS_PER_SECOND,
            'warmup_seconds': summary['warmup_seconds'],
            'timed_seconds': summary['timed_seconds'],
@@ -569,7 +590,7 @@ def measure_candidates(out, phases, bundle, micro, backend, world_size, started,
                        total_memory):
     """Time each pure-overhead candidate with the frozen recipe, in its own process."""
     candidates, baseline = [], None
-    for spec in THROUGHPUT_CANDIDATES:
+    for spec in (BASELINE_SPEC, *THROUGHPUT_CANDIDATES):
         path = out/f"throughput-{spec['name']}.json"
         path.unlink(missing_ok=True)
         profile = out/f"profile-{spec['name']}.txt" if spec['profile'] else None
@@ -579,6 +600,8 @@ def measure_candidates(out, phases, bundle, micro, backend, world_size, started,
                      '--supervision', 'all-blocks', '--warmup', '1', '--windows', '3',
                      '--window-updates', '2', '--staging', spec['staging'],
                      '--wall-cap', str(PHASE_CAPS['throughput'] - 30), world_size=world_size)
+        if spec.get('compile'):
+            argv += ['--compile', '--compile-mode', spec.get('compile_mode', 'default')]
         if profile is not None:
             argv += ['--profile', str(profile)]
         code = phase(out, phases, f"throughput-{spec['name']}", argv,
@@ -594,7 +617,7 @@ def measure_candidates(out, phases, bundle, micro, backend, world_size, started,
         row = summarize_candidate(spec, json.loads(path.read_text()), total_memory, baseline)
         if profile is not None and profile.exists():
             row['profile_path'] = profile.name
-        if spec['name'] == 'guard':
+        if spec['name'] == BASELINE_CANDIDATE:
             baseline = row['processed_input_tokens_per_second']
         candidates.append(row)
         (out/'candidates.json').write_text(json.dumps(candidates, indent=2) + '\n')
