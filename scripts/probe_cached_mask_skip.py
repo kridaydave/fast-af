@@ -128,58 +128,61 @@ def run_prompt(model, prompt: torch.Tensor, skip: bool) -> tuple[dict, float]:
 def probe() -> dict:
     frozen = source_sha256('probe_cached_mask_skip.py', 'track_a_probes.py')
     start = time.monotonic()
-    torch.set_grad_enabled(False)
-    model = build_probe_model(SEED, CONTEXT)
-    generator = torch.Generator().manual_seed(SEED + 1)
-    prompts = torch.randint(FIRST_TOKEN, VOCAB_SIZE, (PROMPTS, PROMPT_TOKENS),
-                            generator=generator)
-    rows, mismatched_tokens = [], 0
-    for index in range(PROMPTS):
-        prompt = prompts[index:index + 1]
-        reference, reference_ms = run_prompt(model, prompt, skip=False)
-        variant, variant_ms = run_prompt(model, prompt, skip=True)
-        mismatches = int((reference['tokens'] != variant['tokens']).sum())
-        mismatched_tokens += mismatches
-        rows.append({'prompt': index, 'token_mismatches': mismatches,
-                     'reference_passes': reference['passes'],
-                     'variant_passes': variant['passes'],
-                     'forward_reduction': round(forward_reduction(
-                         reference['passes'], variant['passes']), 4),
-                     'skip_events': variant['skip_events'],
-                     'rounds_skipped': variant['rounds_skipped'],
-                     'reference_ms': round(reference_ms, 1),
-                     'variant_ms': round(variant_ms, 1)})
-    reference_passes = sum(row['reference_passes'] for row in rows)
-    variant_passes = sum(row['variant_passes'] for row in rows)
-    reduction = forward_reduction(reference_passes, variant_passes)
-    reference_ms = statistics.median(row['reference_ms'] for row in rows)
-    variant_ms = statistics.median(row['variant_ms'] for row in rows)
-    return {
-        'id': 'track-a-1-cached-mask-skip',
-        'status': verdict(mismatched_tokens, reduction),
-        'frozen_bar': {'max_token_mismatches': MAX_TOKEN_MISMATCHES,
-                       'min_forward_reduction': MIN_FORWARD_REDUCTION,
-                       'tokens_compared': TOKENS_COMPARED},
-        'measured': {'tokens_compared': TOKENS_COMPARED, 'token_mismatches': mismatched_tokens,
-                     'reference_passes': reference_passes, 'variant_passes': variant_passes,
-                     'forward_reduction': reduction,
-                     'skip_events': sum(row['skip_events'] for row in rows),
-                     'rounds_skipped': sum(row['rounds_skipped'] for row in rows),
-                     'latency_reduction': 1.0 - variant_ms / reference_ms,
-                     'median_ms_reference_per_prompt': round(reference_ms, 1),
-                     'median_ms_variant_per_prompt': round(variant_ms, 1)},
-        'config': {**config_dict(CONTEXT), 'model': {**asdict(DECODE_CONFIG), 'vocab_size': VOCAB_SIZE,
-                   'context': CONTEXT}, 'seed': SEED, 'batch': 1, 'steps': STEPS,
-                   'prompts': PROMPTS, 'prompt_tokens': PROMPT_TOKENS,
-                   'generated_tokens_per_prompt': GENERATED_TOKENS,
-                   'weights': 'random initialization; no checkpoint',
-                   'decoder': 'fixed-length greedy confidence decode (D1LM.generate)'},
-        'per_prompt': rows,
-        'scope': 'CPU FP32 decode equivalence only; no CUDA, T4 throughput or quality claim',
-        'elapsed_seconds': round(time.monotonic() - start, 2),
-        'provenance': provenance(torch.device('cpu')),
-        'frozen_source_sha256': frozen,
-    }
+    # No probe needs grad. `with torch.no_grad()` restores the caller's state on
+    # the way out; a bare set_grad_enabled(False) here left grad off for every
+    # test that ran after a probe in the same process.
+    with torch.no_grad():
+        model = build_probe_model(SEED, CONTEXT)
+        generator = torch.Generator().manual_seed(SEED + 1)
+        prompts = torch.randint(FIRST_TOKEN, VOCAB_SIZE, (PROMPTS, PROMPT_TOKENS),
+                                generator=generator)
+        rows, mismatched_tokens = [], 0
+        for index in range(PROMPTS):
+            prompt = prompts[index:index + 1]
+            reference, reference_ms = run_prompt(model, prompt, skip=False)
+            variant, variant_ms = run_prompt(model, prompt, skip=True)
+            mismatches = int((reference['tokens'] != variant['tokens']).sum())
+            mismatched_tokens += mismatches
+            rows.append({'prompt': index, 'token_mismatches': mismatches,
+                         'reference_passes': reference['passes'],
+                         'variant_passes': variant['passes'],
+                         'forward_reduction': round(forward_reduction(
+                             reference['passes'], variant['passes']), 4),
+                         'skip_events': variant['skip_events'],
+                         'rounds_skipped': variant['rounds_skipped'],
+                         'reference_ms': round(reference_ms, 1),
+                         'variant_ms': round(variant_ms, 1)})
+        reference_passes = sum(row['reference_passes'] for row in rows)
+        variant_passes = sum(row['variant_passes'] for row in rows)
+        reduction = forward_reduction(reference_passes, variant_passes)
+        reference_ms = statistics.median(row['reference_ms'] for row in rows)
+        variant_ms = statistics.median(row['variant_ms'] for row in rows)
+        return {
+            'id': 'track-a-1-cached-mask-skip',
+            'status': verdict(mismatched_tokens, reduction),
+            'frozen_bar': {'max_token_mismatches': MAX_TOKEN_MISMATCHES,
+                           'min_forward_reduction': MIN_FORWARD_REDUCTION,
+                           'tokens_compared': TOKENS_COMPARED},
+            'measured': {'tokens_compared': TOKENS_COMPARED, 'token_mismatches': mismatched_tokens,
+                         'reference_passes': reference_passes, 'variant_passes': variant_passes,
+                         'forward_reduction': reduction,
+                         'skip_events': sum(row['skip_events'] for row in rows),
+                         'rounds_skipped': sum(row['rounds_skipped'] for row in rows),
+                         'latency_reduction': 1.0 - variant_ms / reference_ms,
+                         'median_ms_reference_per_prompt': round(reference_ms, 1),
+                         'median_ms_variant_per_prompt': round(variant_ms, 1)},
+            'config': {**config_dict(CONTEXT), 'model': {**asdict(DECODE_CONFIG), 'vocab_size': VOCAB_SIZE,
+                       'context': CONTEXT}, 'seed': SEED, 'batch': 1, 'steps': STEPS,
+                       'prompts': PROMPTS, 'prompt_tokens': PROMPT_TOKENS,
+                       'generated_tokens_per_prompt': GENERATED_TOKENS,
+                       'weights': 'random initialization; no checkpoint',
+                       'decoder': 'fixed-length greedy confidence decode (D1LM.generate)'},
+            'per_prompt': rows,
+            'scope': 'CPU FP32 decode equivalence only; no CUDA, T4 throughput or quality claim',
+            'elapsed_seconds': round(time.monotonic() - start, 2),
+            'provenance': provenance(torch.device('cpu')),
+            'frozen_source_sha256': frozen,
+        }
 
 
 def main(argv: list[str] | None = None) -> int:
