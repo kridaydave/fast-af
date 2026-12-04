@@ -29,12 +29,16 @@ import torch.nn.functional as F
 
 if __package__:
     from .d1_model import D1Config, D1LM
+    from .flop_accounting_v2 import (T_CRIT_975, flops_per_consumed_token,
+                                     flops_per_processed_token)
     from .prepare_corpus import filehash
     from .train_diffusion import (ShardLoader, all_blocks_diffusion_mask, build_optimizer,
                                   bundle_provenance, bundle_vocab, load_manifest, lr_at,
                                   model_masked_loss)
 else:
     from d1_model import D1Config, D1LM
+    from flop_accounting_v2 import (T_CRIT_975, flops_per_consumed_token,
+                                    flops_per_processed_token)
     from prepare_corpus import filehash
     from train_diffusion import (ShardLoader, all_blocks_diffusion_mask, build_optimizer,
                                  bundle_provenance, bundle_vocab, load_manifest, lr_at,
@@ -72,6 +76,48 @@ FROZEN = {
     'bootstrap_iterations': 2000,
     'bootstrap_seed': 1234,
     'wall_cap_seconds': 360,
+    # The v2 cell frozen in docs/LEARNING_COMPARISON_V2.md. Every number the harness
+    # reads for a v2 run is pinned here, so the document and the run cannot drift:
+    # check_v2_arms recomputes each one from the built models and refuses a mismatch.
+    'v2': {
+        'protocol_version': 'learning-comparison-v2',
+        'doc': 'docs/LEARNING_COMPARISON_V2.md',
+        # Empty here by design: the training-v1 bundle is not on this device, so the
+        # session fills these three at freeze time, before any optimisation step.
+        'tokenizer_sha256': None,
+        'fixture_manifest_sha256': None,
+        'shard_sha256s': None,
+        'context': 1024,
+        'vocab_size': 768,
+        'block_size': 32,
+        'batch_size': 16,              # micro_batch x accumulation
+        'micro_batch': 8,
+        'accumulation': 2,
+        'validation_contexts': 240,
+        'd1': {'d_model': 192, 'n_layers': 8, 'attention_every': 4, 'query_heads': 4,
+               'kv_heads': 2, 'head_dim': 48, 'ffn_hidden': 512, 'gdn_heads': 2,
+               'gdn_key_dim': 48, 'gdn_value_dim': 96, 'conv_width': 4, 'block_size': 32},
+        'd1_params': 3_630_360,                    # DERIVED; asserted against the model
+        'ar': {'n_heads': 4, 'ffn_hidden': 499, 'params': 3_629_760},   # DERIVED (solved)
+        'updates': {'d1': 380, 'ar': 598},         # DERIVED at matched training FLOPs
+        'seed_list': (17, 23, 29, 41, 43, 47),
+        'flops_per_consumed_token': {'d1': 49_094_000.0, 'ar': 31_194_000.0},
+        'flop_ratio_d1_over_ar': 1.5738,
+        'realised_flop_mismatch': 7.5e-5,          # 0.0075 %, AR short
+        'flop_tolerance': 0.001,
+        'parameter_tolerance': 0.01,
+        'seed_sd_stop': 0.04,            # §11.2: at or above this, abandon
+        'projected_stop_seconds': 1150.0,  # §9: project after seed 17, then stop void
+        'decision_rule_text': ('v2 §7: mean paired delta >= +0.02 bits/byte, at least 5 of 6 '
+                               'seeds positive, the two-sided 95 % t interval on the mean '
+                               'excluding 0, and both arms clear the learning floor'),
+        'wall_cap_seconds': 1200,
+        'learning_floor_margin_bpb': 0.10,
+        'decision_margin_bpb': 0.02,
+        'bootstrap_iterations': 2000,
+        'bootstrap_seed': 1234,
+        'scope_prefix': 'training-v1 bundle (real corpus, not the synthetic fixture)',
+    },
 }
 
 DECISION = {
@@ -227,6 +273,96 @@ def build_ar(frozen, hidden: int) -> CausalARLM:
                       frozen['d1']['n_layers'], frozen['ar']['n_heads'], hidden)
 
 
+# ---------------------------------------------------------------- cost model
+
+FLOP_MODEL = ('three-term ESTIMATE per processed token: 6*N leading + '
+              '12*d_model*L_attn*Lbar attention + 6*H_gdn*d_k*d_v*L_gdn recurrence, '
+              'scaled by the arm stream factor (D1 2, AR (L-1)/L) for per-consumed cost')
+
+
+def arm_cost(kind: str, params: int, frozen) -> dict:
+    """One arm's closed-form cost, from its own config and its measured parameter count.
+
+    The terms themselves live in `scripts/flop_accounting_v2.py`; this only hands
+    them the arm's numbers, so the harness and the accounting cannot disagree.
+    """
+    d1 = frozen['d1']
+    cfg = {'N': params, 'd_model': d1['d_model'], 'n_layers': d1['n_layers'],
+           'attention_every': d1['attention_every'], 'gdn_heads': d1['gdn_heads'],
+           'gdn_key_dim': d1['gdn_key_dim'], 'gdn_value_dim': d1['gdn_value_dim'],
+           'rows_per_update': frozen['batch_size']}
+    context, block = frozen['seq_len'], frozen['block_size']
+    return {'per_processed': flops_per_processed_token(cfg, kind, context, block),
+            'per_consumed': flops_per_consumed_token(cfg, kind, context, block)}
+
+
+def estimated_flops(kind: str, params: int, processed_tokens: int, frozen) -> float:
+    """Training FLOPs for one run. ESTIMATE, never a measurement."""
+    return arm_cost(kind, params, frozen)['per_processed']['total'] * processed_tokens
+
+
+def flop_ratio(frozen, d1_params: int, ar_params: int) -> float:
+    """FLOPs per consumed token, D1 over AR: the matched-FLOP step multiplier."""
+    return (arm_cost('d1', d1_params, frozen)['per_consumed']['total'] /
+            arm_cost('ar', ar_params, frozen)['per_consumed']['total'])
+
+
+def flop_fields(kind: str, params: int, record: dict, frozen) -> dict:
+    """The cost-model fields every run carries beside its measured wall time."""
+    cost = arm_cost(kind, params, frozen)
+    total = estimated_flops(kind, params, record['processed'], frozen)
+    return {'estimated_train_flops': total,
+            'estimated_flops_model': FLOP_MODEL,
+            'flops_per_processed_token': cost['per_processed'],
+            'flops_per_consumed_token': cost['per_consumed'],
+            'effective_flops_per_second': total / record['wall_seconds']
+            if record['wall_seconds'] > 0 else None}
+
+
+def check_v2_arms(frozen, d1_params: int, ar_hidden: int, ar_params: int) -> dict:
+    """Refuse a v2 run whose arms or step budget drift from the frozen pair.
+
+    A config the harness reads but FROZEN does not pin is a config that can drift
+    between the document and the run, so every pinned number is recomputed from the
+    instantiated models here and a mismatch refuses the run instead of reporting a
+    pair it did not run.
+    """
+    v2 = FROZEN['v2']
+    ratio = flop_ratio(frozen, d1_params, ar_params)
+    ar_steps = round(frozen['steps'] * ratio)
+    pinned = (v2['updates']['d1'], v2['updates']['ar'])
+    halved = (round(pinned[0] / 2), round(pinned[1] / 2))
+    revision = 'v2' if (frozen['steps'], ar_steps) == pinned else (
+        'v2.1' if (frozen['steps'], ar_steps) == halved else None)
+    if revision is None:
+        raise ValueError(
+            f"v2 arm pin drifted: updates are ({frozen['steps']:,}, {ar_steps:,}) against "
+            f"the frozen ({pinned[0]:,}, {pinned[1]:,}) and the pre-registered halved "
+            f"budget v2.1 ({halved[0]:,}, {halved[1]:,})")
+    checks = {'d1_params': d1_params, 'ar_params': ar_params, 'ar_hidden': ar_hidden,
+              'flop_ratio_d1_over_ar': ratio, 'ar_steps': ar_steps,
+              'd1_updates': frozen['steps'], 'budget_revision': revision}
+    for name, got, want in (('d1 parameters', d1_params, v2['d1_params']),
+                            ('ar parameters', ar_params, v2['ar']['params']),
+                            ('ar ffn width', ar_hidden, v2['ar']['ffn_hidden'])):
+        if got != want:
+            raise ValueError(f'v2 arm pin drifted: {name} is {got:,} against {want:,}')
+    for name, got, want in (
+            ('flop ratio', ratio, v2['flop_ratio_d1_over_ar']),
+            ('d1 per consumed', arm_cost('d1', d1_params, frozen)['per_consumed']['total'],
+             v2['flops_per_consumed_token']['d1']),
+            ('ar per consumed', arm_cost('ar', ar_params, frozen)['per_consumed']['total'],
+             v2['flops_per_consumed_token']['ar'])):
+        if abs(got / want - 1.0) > v2['flop_tolerance']:
+            raise ValueError(f'v2 cost model drifted: {name} is {got:,.1f} against {want:,.1f}')
+    for key in ('decision_margin_bpb', 'learning_floor_margin_bpb', 'bootstrap_iterations',
+                'bootstrap_seed', 'parameter_tolerance'):
+        if v2[key] != FROZEN[key]:
+            raise ValueError(f'v2 threshold drifted: {key} is {v2[key]} in the v2 block and '
+                             f'{FROZEN[key]} in the protocol the harness reads')
+    return checks
+
+
 # ---------------------------------------------------------------- data order
 
 def materialize_batches(bundle, steps: int, batch_size: int, seed: int, vocab: int,
@@ -252,15 +388,27 @@ def materialize_batches(bundle, steps: int, batch_size: int, seed: int, vocab: i
     return batches, hasher.hexdigest()
 
 
-def held_out_units(bundle, batch_size: int, vocab: int, seq_len: int) -> torch.Tensor:
+def held_out_units(bundle, batch_size: int, vocab: int, seq_len: int,
+                   limit: int | None = None) -> torch.Tensor:
+    """Held-out units, optionally the first `limit` sequences of the split.
+
+    v2 freezes its validation slice at 240 contexts, so the slice is taken from a
+    fixed prefix and refused rather than shortened when the split is too small.
+    """
     loader = ShardLoader(bundle, 'validation', batch_size, 17, False, vocab=vocab, finite=True)
     units = []
-    while True:
+    while limit is None or sum(int(batch.shape[0]) for batch in units) < limit:
         try:
             units.append(next(loader))
         except StopIteration:
             break
-    return torch.cat(units, dim=0)
+    units = torch.cat(units, dim=0)
+    if limit is not None:
+        if int(units.shape[0]) < limit:
+            raise ValueError(f'validation slice wants {limit} contexts, the split has '
+                             f'{units.shape[0]}')
+        units = units[:limit]
+    return units
 
 
 # ---------------------------------------------------------------- training
@@ -280,7 +428,7 @@ def _optimizer_and_schedule(model, frozen, steps):
     return optimizer, scheduler
 
 
-def train_d1(model, batches, frozen, generator):
+def train_d1(model, batches, frozen, generator, on_midpoint=None):
     """All-block supervision through the repo's own masked-loss path."""
     optimizer, scheduler = _optimizer_and_schedule(model, frozen, len(batches))
     consumed = processed = scored = 0
@@ -303,12 +451,14 @@ def train_d1(model, batches, frozen, generator):
         processed += 2 * int(inputs.numel())
         scored += int(loss_mask.sum())
         losses.append(float(loss.detach()))
+        if on_midpoint is not None and step + 1 == len(batches) // 2:
+            on_midpoint(model)
     return {'consumed': consumed, 'processed': processed, 'scored': scored,
             'optimizer_steps': len(batches), 'wall_seconds': time.perf_counter() - started,
             'losses': losses}
 
 
-def train_ar(model, batches, frozen):
+def train_ar(model, batches, frozen, on_midpoint=None):
     """Standard shifted next-token cross-entropy."""
     optimizer, scheduler = _optimizer_and_schedule(model, frozen, len(batches))
     consumed = processed = scored = 0
@@ -329,6 +479,8 @@ def train_ar(model, batches, frozen):
         processed += int(targets[:, :-1].numel())
         scored += int(targets[:, 1:].numel())
         losses.append(float(loss.detach()))
+        if on_midpoint is not None and step + 1 == len(batches) // 2:
+            on_midpoint(model)
     return {'consumed': consumed, 'processed': processed, 'scored': scored,
             'optimizer_steps': len(batches), 'wall_seconds': time.perf_counter() - started,
             'losses': losses}
@@ -546,24 +698,71 @@ def measure_accounting(bundle, frozen, vocab, steps=4) -> dict:
 
 # ---------------------------------------------------------------- driver
 
-def resolve_frozen(bundle) -> tuple[dict, dict]:
+def resolve_frozen(bundle, protocol: str = 'v1') -> tuple[dict, dict]:
+    if protocol not in ('v1', 'v2'):
+        raise ValueError(f'unknown protocol {protocol!r}; v1 and v2 are frozen')
     frozen = dict(FROZEN)
     meta = load_manifest(bundle, verify_hashes=True)
     frozen['vocab_size'] = bundle_vocab(bundle)
     frozen['seq_len'] = meta['seq_len']
     frozen['d1_backend'] = 'chunk'
+    frozen['protocol'] = protocol
+    if protocol == 'v2':
+        v2 = FROZEN['v2']
+        if frozen['seq_len'] != v2['context']:
+            raise ValueError(f"v2 is frozen at context {v2['context']}, the bundle has "
+                             f"{frozen['seq_len']}: a shorter context spends a different "
+                             'budget and is not this comparison')
+        if frozen['vocab_size'] != v2['vocab_size']:
+            raise ValueError(f"v2 is frozen at vocabulary {v2['vocab_size']}, the "
+                             f"bundle has {frozen['vocab_size']}")
+        frozen['protocol_version'] = v2['protocol_version']
+        frozen['protocol_doc'] = v2['doc']
+        frozen['d1'] = dict(v2['d1'])
+        frozen['ar'] = dict(v2['ar'])
+        frozen['block_size'] = v2['block_size']
+        frozen['batch_size'] = v2['batch_size']
+        frozen['steps'] = v2['updates']['d1']
+        frozen['seed_list'] = tuple(v2['seed_list'])
+        frozen['validation_contexts'] = v2['validation_contexts']
+        frozen['wall_cap_seconds'] = v2['wall_cap_seconds']
+        frozen['scope_prefix'] = v2['scope_prefix']
     if frozen['seq_len'] % frozen['block_size']:
         raise ValueError('block_size must divide seq_len')
     return frozen, meta
 
 
-def check_protocol(bundle, allow_unfrozen: bool) -> dict:
-    """Refuse anything but the frozen fixture tokenizer and manifest."""
+def check_protocol(bundle, allow_unfrozen: bool, protocol: str = 'v1') -> dict:
+    """Refuse anything but the frozen tokenizer and manifest.
+
+    v1 pins hashes measured at design time. v2 runs on the training-v1 bundle, whose
+    hashes this repository does not hold on the device, so the document freezes them
+    *at the session, before any optimisation step*: an empty pin records the observed
+    hashes as `frozen-at-session`, and once a pin exists a different bundle is
+    refused. An exploratory run is labelled, never fatal.
+    """
     tokenizer = filehash(Path(bundle) / 'tokenizer.json')
     manifest = filehash(Path(bundle) / 'manifest.json')
-    checks = {'tokenizer_sha256': tokenizer, 'manifest_sha256': manifest,
-              'frozen_tokenizer_sha256': FROZEN['tokenizer_sha256'],
-              'frozen_manifest_sha256': FROZEN['fixture_manifest_sha256']}
+    checks = {'tokenizer_sha256': tokenizer, 'manifest_sha256': manifest}
+    if protocol == 'v2':
+        pins = FROZEN['v2']
+        checks['frozen_tokenizer_sha256'] = pins['tokenizer_sha256']
+        checks['frozen_manifest_sha256'] = pins['fixture_manifest_sha256']
+        checks['frozen_shard_sha256s'] = pins['shard_sha256s']
+        if allow_unfrozen:
+            checks['status'] = 'exploratory'
+        elif pins['tokenizer_sha256'] is None:
+            checks['status'] = 'frozen-at-session'
+            checks['meaning'] = ('the v2 hashes are filled here, before the first '
+                                 'optimisation step, and carried in this record')
+        elif tokenizer != pins['tokenizer_sha256'] or manifest != pins['fixture_manifest_sha256']:
+            raise ValueError('bundle is not the frozen v2 tokenizer/manifest; '
+                             'pass --allow-unfrozen-fixture only for an exploratory run')
+        else:
+            checks['status'] = 'frozen'
+        return checks
+    checks['frozen_tokenizer_sha256'] = FROZEN['tokenizer_sha256']
+    checks['frozen_manifest_sha256'] = FROZEN['fixture_manifest_sha256']
     if not allow_unfrozen:
         if FROZEN['tokenizer_sha256'] is None or FROZEN['fixture_manifest_sha256'] is None:
             raise ValueError('protocol has no frozen fixture hash; refusing an unfrozen comparison')
@@ -575,15 +774,19 @@ def check_protocol(bundle, allow_unfrozen: bool) -> dict:
 
 
 def run(bundle, out, *, allow_unfrozen=False, threads=1, seeds=None, steps=None,
-        match='both', log=print) -> dict:
+        match='both', protocol='v1', log=print) -> dict:
     torch.set_num_threads(threads)
     torch.use_deterministic_algorithms(True)
+    if protocol == 'v2' and match != 'flops':
+        raise ValueError('v2 runs one cell, matched total training FLOPs: pass --match flops. '
+                         f'--match {match} would train a step-matched AR arm that §8 rejects, '
+                         'and the AR arm would spend 64 % of the D1 arm\'s FLOP budget')
     bundle = Path(bundle)
-    frozen, meta = resolve_frozen(bundle)
+    frozen, meta = resolve_frozen(bundle, protocol)
     if steps:
         frozen['steps'] = steps
     seeds = tuple(seeds) if seeds else frozen['seed_list']
-    protocol = check_protocol(bundle, allow_unfrozen)
+    protocol_checks = check_protocol(bundle, allow_unfrozen, protocol)
     provenance = bundle_provenance(bundle, meta)
     vocab = frozen['vocab_size']
 
@@ -596,10 +799,29 @@ def run(bundle, out, *, allow_unfrozen=False, threads=1, seeds=None, steps=None,
     gap = abs(ar_params - d1_params) / d1_params
     if gap > frozen['parameter_tolerance']:
         raise ValueError(f'AR arm cannot match parameters within tolerance: {gap:.4%}')
+    arm_checks = (check_v2_arms(frozen, d1_params, ar_hidden, ar_params)
+                  if protocol == 'v2' else None)
 
-    batches, data_order = materialize_batches(bundle, frozen['steps'], frozen['batch_size'],
-                                              17, vocab, frozen['seq_len'])
-    units = held_out_units(bundle, frozen['batch_size'], vocab, frozen['seq_len'])
+    ratio = flop_ratio(frozen, d1_params, ar_params)
+    cells = [('d1', frozen['steps'], 'consumed')]
+    if protocol == 'v2':
+        cells.append(('ar', round(frozen['steps'] * ratio), 'estimated-flops'))
+    else:
+        cells.append(('ar', frozen['steps'], 'consumed'))
+        if match in ('flops', 'both'):
+            cells.append(('ar', round(frozen['steps'] * ratio), 'estimated-flops'))
+
+    # One fixed batch list per distinct update count: both arms consume the same
+    # prefix, byte for byte, and the AR cell at a longer budget consumes its
+    # continuation of it (§4).
+    batches_by_steps = {}
+    for _, cell_steps, _ in cells:
+        if cell_steps not in batches_by_steps:
+            batches_by_steps[cell_steps] = materialize_batches(
+                bundle, cell_steps, frozen['batch_size'], 17, vocab, frozen['seq_len'])
+    batches, data_order = batches_by_steps[frozen['steps']]
+    units = held_out_units(bundle, frozen['batch_size'], vocab, frozen['seq_len'],
+                           limit=frozen.get('validation_contexts'))
     byte_values = token_byte_values(tokenizer, vocab)
     floor = byte_unigram_floor(batches, units, frozen, byte_values)
     log(json.dumps({'stage': 'learning_floor', **floor}))
@@ -607,92 +829,164 @@ def run(bundle, out, *, allow_unfrozen=False, threads=1, seeds=None, steps=None,
     log(json.dumps({'stage': 'data', 'data_order_sha256': data_order,
                     'consumed_per_run': consumed_per_run,
                     'held_out_sequences': int(units.shape[0]),
-                    'd1_params': d1_params, 'ar_params': ar_params, 'ar_hidden': ar_hidden}))
-
-    def estimated_flops(params: int, processed_tokens: int) -> float:
-        return 6.0 * params * processed_tokens   # ESTIMATE: leading term only
-
-    ar_flops_multiplier = (2 * frozen['seq_len']) / (frozen['seq_len'] - 1)
+                    'd1_params': d1_params, 'ar_params': ar_params, 'ar_hidden': ar_hidden,
+                    'cells': [{'arm': arm, 'steps': s, 'match': m} for arm, s, m in cells]}))
+    if arm_checks is not None:
+        log(json.dumps({'stage': 'v2_arm_checks', **arm_checks}))
 
     results = []
-    for seed in seeds:
-        torch.manual_seed(seed)
-        random.seed(seed)
-        model = build_d1(frozen)
-        generator = torch.Generator().manual_seed(seed + 1000)
-        record = train_d1(model, batches, frozen, generator)
-        evaluation = evaluate('d1', model, units, frozen, byte_table)
-        results.append({'arm': 'd1', 'seed': seed, 'params': d1_params, 'match': 'consumed',
-                        'data_order_sha256': data_order, **record, 'eval': evaluation,
-                        'estimated_train_flops': estimated_flops(d1_params, record['processed'])})
-        log(json.dumps({'stage': 'run', 'arm': 'd1', 'seed': seed,
-                        'bits_per_byte': evaluation['bits_per_byte'],
-                        'wall_seconds': record['wall_seconds']}))
+    stopped = None
 
-        torch.manual_seed(seed)
-        random.seed(seed)
-        ar_model = build_ar(frozen, ar_hidden)
-        record = train_ar(ar_model, batches, frozen)
-        evaluation = evaluate('ar', ar_model, units, frozen, byte_table)
-        results.append({'arm': 'ar', 'seed': seed, 'params': ar_params, 'match': 'consumed',
-                        'data_order_sha256': data_order, **record, 'eval': evaluation,
-                        'estimated_train_flops': estimated_flops(ar_params, record['processed'])})
-        log(json.dumps({'stage': 'run', 'arm': 'ar', 'seed': seed,
-                        'bits_per_byte': evaluation['bits_per_byte'],
-                        'wall_seconds': record['wall_seconds']}))
+    def document_of(summary_doc, stop):
+        return {
+            'schema': SCHEMA, 'label': 'CPU-scale screen; not a learning result at scale',
+            'protocol': {'version': frozen['protocol_version'], 'name': protocol,
+                         'doc': frozen.get('protocol_doc', 'docs/LEARNING_COMPARISON.md'),
+                         'checks': protocol_checks,
+                         'decision_rule': (FROZEN['v2']['decision_rule_text'] if protocol == 'v2'
+                                           else DECISION)},
+            'cost_model': {'flops_per_processed_token': FLOP_MODEL,
+                           'label': 'ESTIMATE; every FLOP number here is derived from configs, '
+                                    'not measured by a profiler',
+                           'arm_checks': arm_checks,
+                           'ar_match': 'estimated-flops' if protocol == 'v2' else 'consumed'},
+            'frozen': {key: (list(value) if isinstance(value, tuple) else value)
+                       for key, value in frozen.items()},
+            'bundle': {'path': str(bundle), 'provenance': provenance},
+            'data_order_sha256': data_order,
+            'data_order_sha256_by_cell': {f'{arm}-{s}-{m}': order
+                                          for (arm, s, m) in cells
+                                          for order in [batches_by_steps[s][1]]},
+            'ar_config': {'d_model': frozen['d1']['d_model'],
+                          'n_layers': frozen['d1']['n_layers'],
+                          'n_heads': frozen['ar']['n_heads'], 'ffn_hidden': ar_hidden,
+                          'params': ar_params, 'parameter_gap': gap},
+            'hardware': {'device': 'cpu', 'threads': threads,
+                         'cuda_available': torch.cuda.is_available()},
+            'learning_floor': floor, 'runs': results,
+            'summary': summary_doc, 'stopped': stop,
+            'accounting': {'logs': account_from_logs(Path('.verify')),
+                           'fixture': measure_accounting(bundle, frozen, vocab)},
+            'unmeasured': ['CUDA/T4 execution', 'GPU throughput', 'model quality at scale',
+                           'any behavior beyond held-out bits per byte',
+                           'checkpoint retention, upload and resume (FAAF-3)'],
+        }
 
-    if match in ('flops', 'both'):
-        ar_steps = round(frozen['steps'] * ar_flops_multiplier)
-        flops_batches, flops_order = materialize_batches(bundle, ar_steps, frozen['batch_size'],
-                                                         17, vocab, frozen['seq_len'])
-        for seed in seeds:
+    def write(summary_doc, stop):
+        document = document_of(summary_doc, stop)
+        Path(out).write_text(json.dumps(document, indent=2) + '\n', encoding='utf-8')
+        return document
+
+    started = time.perf_counter()
+    for seed_position, seed in enumerate(seeds):
+        for arm, cell_steps, cell_match in cells:
+            cell_batches, cell_order = batches_by_steps[cell_steps]
             torch.manual_seed(seed)
             random.seed(seed)
-            ar_model = build_ar(frozen, ar_hidden)
-            record = train_ar(ar_model, flops_batches, frozen)
-            evaluation = evaluate('ar', ar_model, units, frozen, byte_table)
-            results.append({'arm': 'ar', 'seed': seed, 'params': ar_params,
-                            'match': 'estimated-flops', 'data_order_sha256': flops_order,
-                            **record, 'eval': evaluation,
-                            'estimated_train_flops': estimated_flops(ar_params, record['processed'])})
+            mid = []
+            want_midpoint = seed == seeds[0]
+            if arm == 'd1':
+                model = build_d1(frozen)
+                record = train_d1(
+                    model, cell_batches, frozen,
+                    torch.Generator().manual_seed(seed + 1000),
+                    on_midpoint=(lambda m: mid.append(
+                        evaluate('d1', m, units, frozen, byte_table))) if want_midpoint else None)
+                params = d1_params
+            else:
+                model = build_ar(frozen, ar_hidden)
+                record = train_ar(
+                    model, cell_batches, frozen,
+                    on_midpoint=(lambda m: mid.append(
+                        evaluate('ar', m, units, frozen, byte_table))) if want_midpoint else None)
+                params = ar_params
+            evaluation = evaluate(arm, model, units, frozen, byte_table)
+            results.append({'arm': arm, 'seed': seed, 'params': params, 'match': cell_match,
+                            'data_order_sha256': cell_order, **record, 'eval': evaluation,
+                            **({'eval_midpoint': mid[0]} if mid else {}),
+                            **flop_fields(arm, params, record, frozen)})
+            log(json.dumps({'stage': 'run', 'arm': arm, 'seed': seed, 'match': cell_match,
+                            'steps': cell_steps, 'bits_per_byte': evaluation['bits_per_byte'],
+                            'wall_seconds': record['wall_seconds']}))
+        # Written after every seed's pair, so a session that dies still leaves the
+        # rows it measured. §7: a run stopped by the wall cap is void, never extended.
+        write(None, None)
+        elapsed = time.perf_counter() - started
+        if (protocol == 'v2' and seed_position == 0 and len(seeds) > 1):
+            projected = elapsed * len(seeds)
+            if projected > FROZEN['v2']['projected_stop_seconds']:
+                stopped = {'reason': 'wall cap projection after seed 17 exceeds the '
+                                     'pre-registered stop',
+                           'projected_seconds': projected, 'elapsed_seconds': elapsed,
+                           'stop_seconds': FROZEN['v2']['projected_stop_seconds'],
+                           'seeds_done': 1,
+                           'meaning': 'the run is void and no verdict is claimed; the halved '
+                                      'budget is a new frozen revision v2.1, never an extension '
+                                      'of this run after seeing a partial result'}
+                log(json.dumps({'stage': 'stopped', **stopped}))
+                return write(None, stopped)
 
-    document = {
-        'schema': SCHEMA, 'label': 'CPU-scale screen; not a learning result at scale',
-        'protocol': {'version': frozen['protocol_version'],
-                     'doc': 'docs/LEARNING_COMPARISON.md', 'checks': protocol,
-                     'decision_rule': DECISION},
-        'frozen': {key: (list(value) if isinstance(value, tuple) else value)
-                   for key, value in frozen.items()},
-        'bundle': {'path': str(bundle), 'provenance': provenance},
-        'data_order_sha256': data_order,
-        'ar_config': {'d_model': frozen['d1']['d_model'], 'n_layers': frozen['d1']['n_layers'],
-                      'n_heads': frozen['ar']['n_heads'], 'ffn_hidden': ar_hidden,
-                      'params': ar_params, 'parameter_gap': gap},
-        'hardware': {'device': 'cpu', 'threads': threads,
-                     'cuda_available': torch.cuda.is_available()},
-        'learning_floor': floor, 'runs': results, 'summary': summarize(results, seeds, floor),
-        'accounting': {'logs': account_from_logs(Path('.verify')),
-                       'fixture': measure_accounting(bundle, frozen, vocab)},
-        'unmeasured': ['CUDA/T4 execution', 'GPU throughput', 'model quality at scale',
-                       'any behavior beyond held-out bits per byte'],
-    }
-    Path(out).write_text(json.dumps(document, indent=2) + '\n', encoding='utf-8')
-    return document
+    summary = summarize(results, seeds, floor, protocol=protocol,
+                        ar_match='estimated-flops' if protocol == 'v2' else 'consumed',
+                        scope_prefix=frozen.get('scope_prefix',
+                                                'synthetic smoke_only fixture'))
+    return write(summary, stopped)
 
 
-def summarize(results, seeds, floor) -> dict:
-    """The only place a verdict is formed. Every row names the budget actually run."""
+def t_interval(deltas) -> dict:
+    """Two-sided 95 % t interval on the mean of the per-seed paired deltas. DERIVED.
+
+    v2 §6 sizes its seed count from exactly this interval and §7 reads it, so the
+    verdict must compute it rather than substitute an interval that is cheaper to
+    produce and answers a different question.
+    """
+    values = np.asarray(deltas, dtype=np.float64)
+    count = len(values)
+    mean = float(values.mean())
+    if count < 2:
+        return {'mean': mean, 'sd_bpb': None, 'half_width_bpb': None, 'ci95': [None, None],
+                'seeds': count, 'meaning': 'one seed has no interval; the v2 rule needs six'}
+    sd = float(values.std(ddof=1))
+    half = T_CRIT_975[count - 1] * sd / math.sqrt(count)
+    return {'mean': mean, 'sd_bpb': sd, 'half_width_bpb': half,
+            'ci95': [mean - half, mean + half], 'seeds': count,
+            'meaning': f'{count} seeds, two-sided 95 % t interval on the mean paired delta'}
+
+
+def _midpoint_delta(results, seed, ar_match) -> float | None:
+    """BPB(AR) - BPB(D1) at the midpoint of the first seed, when both arms recorded one."""
+    def mid(arm, match):
+        return next((r['eval_midpoint'] for r in results
+                     if r['arm'] == arm and r['seed'] == seed and r['match'] == match
+                     and 'eval_midpoint' in r), None)
+    d1, ar = mid('d1', 'consumed'), mid('ar', ar_match)
+    if d1 is None or ar is None:
+        return None
+    return (bits_per_byte(ar['nll_nats'], ar['scored_bytes'])
+            - bits_per_byte(d1['nll_nats'], d1['scored_bytes']))
+
+
+def summarize(results, seeds, floor, scope_prefix='synthetic smoke_only fixture',
+              protocol='v1', ar_match='consumed') -> dict:
+    """The only place a verdict is formed. Every row names the budget actually run.
+
+    v1's frozen rule counts signs over every seed and bootstraps each seed's own
+    interval. v2's §7 rule needs at least five of six seed signs and the two-sided
+    95 % t interval on the mean of the six deltas. The protocols cannot borrow each
+    other's bar, and the record names the one that fired and the arm it compared.
+    """
     margin = FROZEN['decision_margin_bpb']
     floor_margin = FROZEN['learning_floor_margin_bpb']
     floor_bpb = floor['bits_per_byte']
-    clears_floor = {arm: next(r for r in results
-                              if r['arm'] == arm and r['match'] == 'consumed')['eval']['bits_per_byte']
+    row_match = {'d1': 'consumed', 'ar': ar_match}
+    clears_floor = {arm: next(r for r in results if r['arm'] == arm
+                              and r['match'] == row_match[arm])['eval']['bits_per_byte']
                     <= floor_bpb - floor_margin for arm in ('d1', 'ar')}
     per_seed = {}
     for seed in seeds:
         d1 = next(r for r in results if r['arm'] == 'd1' and r['seed'] == seed)
         ar = next(r for r in results if r['arm'] == 'ar' and r['seed'] == seed
-                  and r['match'] == 'consumed')
+                  and r['match'] == ar_match)
         boot = paired_bootstrap(ar['eval'], d1['eval'], FROZEN['bootstrap_iterations'],
                                 FROZEN['bootstrap_seed'] + seed)
         per_seed[str(seed)] = {
@@ -710,26 +1004,67 @@ def summarize(results, seeds, floor) -> dict:
     deltas = np.asarray([row['paired_delta_bpb'] for row in per_seed.values()])
     mean = float(deltas.mean())
     reference = next(r for r in results if r['match'] == 'consumed')
-    scope = (f"synthetic smoke_only fixture, {reference['params'] / 1e6:.2f}M parameters, "
+    scope = (f"{scope_prefix}, {reference['params'] / 1e6:.2f}M parameters, "
              f"{reference['optimizer_steps']} steps, {len(per_seed)} seeds")
-    positives = bool((deltas > 0).all())
-    negatives = bool((deltas < 0).all())
+    interval = t_interval(deltas)
+    positives = int((deltas > 0).sum())
+    negatives = int((deltas < 0).sum())
+    required = len(seeds) - 1 if protocol == 'v2' else len(seeds)
     ci_excludes_zero = all(row['delta_bootstrap']['ci95'][0] > 0
                            or row['delta_bootstrap']['ci95'][1] < 0
                            for row in per_seed.values())
-    if not all(clears_floor.values()):
+    if protocol == 'v2':
+        low, high = interval['ci95']
+        favours = mean >= margin and positives >= required and low is not None and low > 0
+        rejects = mean <= -margin and negatives >= required and high is not None and high < 0
+    else:
+        favours = mean >= margin and positives == required and ci_excludes_zero
+        rejects = mean <= -margin and negatives == required and ci_excludes_zero
+    floor_triggered = not all(clears_floor.values())
+    stops = {
+        'learning_floor': {'triggered': floor_triggered,
+                           'margin_bpb': floor_margin, 'floor_bpb': floor_bpb,
+                           'meaning': 'an arm inside 0.10 bits/byte of the floor shows no '
+                                      'learning at this budget: the verdict is unmeasured, '
+                                      'not inconclusive'},
+    }
+    if protocol == 'v2':
+        midpoint = _midpoint_delta(results, seeds[0], ar_match)
+        stops['seed_sd'] = {
+            'triggered': interval['sd_bpb'] is not None
+                         and interval['sd_bpb'] >= FROZEN['v2']['seed_sd_stop'],
+            'seed_sd_bpb': interval['sd_bpb'], 'stop_bpb': FROZEN['v2']['seed_sd_stop'],
+            'meaning': 'a seed sd at or above this needs >=18 seeds, which leaves the D1 arm '
+                       'under a token per parameter: abandon, never widen'}
+        stops['midpoint'] = {
+            'triggered': midpoint is not None and abs(mean) < margin and abs(midpoint) < margin,
+            'midpoint_delta_bpb': midpoint,
+            'meaning': 'seed 17 midpoint and the end both sit inside the margin with no '
+                       'separation: not resolved at this scale'}
+    if floor_triggered:
         decision = 'unmeasured'
-    elif mean >= margin and positives and ci_excludes_zero:
+    elif favours:
         decision = 'screen-favours-D1'
-    elif mean <= -margin and negatives and ci_excludes_zero:
+    elif rejects:
         decision = 'screen-rejects-D1'
     else:
         decision = 'inconclusive'
     return {'per_seed': per_seed,
             'mean_paired_delta_bpb': mean,
-            'seed_sd_bpb': float(deltas.std(ddof=1)) if len(deltas) > 1 else None,
+            'seed_sd_bpb': interval['sd_bpb'],
+            't_interval': interval,
+            'seed_signs': {'positive': positives, 'negative': negatives,
+                           'required': required, 'seeds': len(seeds)},
+            'bootstrap_seeds': {str(seed): FROZEN['bootstrap_seed'] + seed for seed in seeds},
             'min_delta_bpb': float(deltas.min()), 'max_delta_bpb': float(deltas.max()),
             'delta_definition': 'AR bits/byte - D1 bits/byte; positive favours D1',
+            'rule': ('v2 §7: mean >= +0.02 bits/byte, at least 5 of 6 seeds positive, the '
+                     'two-sided 95 % t interval on the mean excluding 0'
+                     if protocol == 'v2' else
+                     'v1: mean >= +0.02 bits/byte, every seed positive, every within-run 95 % '
+                     'bootstrap CI excluding 0'),
+            'ar_match': ar_match,
+            'stops': stops,
             'decision': decision,
             'learning_floor': {'bits_per_byte': floor_bpb,
                                'margin_bpb': floor_margin,
@@ -759,11 +1094,13 @@ def backfill_unit_metrics(document) -> bool:
     if all('unit_bytes' in run['eval'] for run in runs):
         return False
     bundle = Path(document['bundle']['path'])
-    frozen, _ = resolve_frozen(bundle)
+    protocol = document.get('protocol', {}).get('name', 'v1')
+    frozen, _ = resolve_frozen(bundle, protocol)
     from tokenizers import Tokenizer
     tokenizer = Tokenizer.from_file(str(bundle / 'tokenizer.json'))
     table = token_bytes_from_tokenizer(tokenizer, frozen['vocab_size'])
-    units = held_out_units(bundle, frozen['batch_size'], frozen['vocab_size'], frozen['seq_len'])
+    units = held_out_units(bundle, frozen['batch_size'], frozen['vocab_size'], frozen['seq_len'],
+                           limit=frozen.get('validation_contexts'))
     keep = scored_mask(units, frozen['block_size'])
     nbytes = (torch.from_numpy(table)[units] * keep).sum(dim=1).double()
     for run in runs:
@@ -792,10 +1129,17 @@ def rescore(path, out=None, note=None) -> dict:
     path = Path(path)
     document = json.loads(path.read_text())
     backfilled = backfill_unit_metrics(document)
+    protocol = document.get('protocol', {}).get('name', 'v1')
+    ar_match = 'consumed' if any(run['arm'] == 'ar' and run['match'] == 'consumed'
+                                 for run in document['runs']) else 'estimated-flops'
     seeds = [run['seed'] for run in document['runs']
              if run['arm'] == 'd1' and run['match'] == 'consumed']
     previous = document.get('summary', {}).get('decision')
-    summary = summarize(document['runs'], seeds, document['learning_floor'])
+    frozen = dict(document.get('frozen', {}))
+    summary = summarize(document['runs'], seeds, document['learning_floor'],
+                        scope_prefix=frozen.get('scope_prefix',
+                                                'synthetic smoke_only fixture'),
+                        protocol=protocol, ar_match=ar_match)
     document['summary'] = summary
     if note:
         document.setdefault('corrections', []).append({'decision_before': previous,
@@ -819,6 +1163,9 @@ def main(argv=None):
     run_p.add_argument('--seeds', type=int, nargs='+')
     run_p.add_argument('--steps', type=int)
     run_p.add_argument('--match', choices=['consumed', 'flops', 'both'], default='both')
+    run_p.add_argument('--protocol', choices=['v1', 'v2'], default='v1',
+                       help='v1 is the synthetic-fixture screen; v2 is the frozen '
+                            'FLOP-matched comparison in docs/LEARNING_COMPARISON_V2.md')
     acc_p = sub.add_parser('accounting', help='reconcile scored-token ratios from repo logs')
     acc_p.add_argument('--bundle', required=True)
     acc_p.add_argument('--verify-dir', default='.verify')
@@ -832,7 +1179,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.command == 'run':
         document = run(args.bundle, args.out, allow_unfrozen=args.allow_unfrozen_fixture,
-                       threads=args.threads, seeds=args.seeds, steps=args.steps, match=args.match)
+                       threads=args.threads, seeds=args.seeds, steps=args.steps, match=args.match,
+                       protocol=args.protocol)
         print(json.dumps({'decision': document['summary']['decision'],
                           'mean_paired_delta_bpb': document['summary']['mean_paired_delta_bpb'],
                           'out': args.out}, indent=2))

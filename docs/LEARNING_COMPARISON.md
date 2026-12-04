@@ -93,11 +93,27 @@ a claim of CUDA execution. This device has no GPU, and both arms run FP32 on CPU
   once with quadratic attention. Matching consumed tokens therefore gives D1
   about twice the model passes per step, so any D1 win on the primary pair is
   confounded with about twice the compute and is not a sample-efficiency result.
-  A secondary arm pair matches the leading-term FLOP estimate
-  `6 · parameters · processed tokens` instead; at v1 it is reported without a
-  decision rule, because one seed list at this scale cannot separate the arms at
-  matched FLOPs and pretending otherwise would turn an ESTIMATE into a verdict.
+  A secondary arm pair matches the estimated training FLOPs instead; at v1 it is
+  reported without a decision rule, because one seed list at this scale cannot
+  separate the arms at matched FLOPs and pretending otherwise would turn an
+  ESTIMATE into a verdict.
   Every FLOP number here is an **ESTIMATE**.
+
+  **Corrected 2026-12-04 — the conditioning estimate, not a measured number.**
+  This paragraph said the secondary pair matched "the leading-term FLOP estimate
+  `6 · parameters · processed tokens`". That estimate was wrong and is no longer
+  what `scripts/learning_comparison.py` computes: it counts only the leading term,
+  and at this configuration the term it omits is 6.91 % of AR's per-processed cost
+  against 2.00 % of D1's, so it biases a matched-FLOP pairing against the arm with
+  more attention layers. The harness now
+  calls the three-term model in
+  `scripts/flop_accounting_v2.py::training_flops_per_processed_token` — the same
+  function `docs/LEARNING_COMPARISON_V2.md` §3.2 is built on — and the two
+  `estimated_train_flops` values in `results_learning_comparison_cpu.json` were
+  re-derived with it: D1 328,347,648,000 → 339,672,268,800 (+3.45 %) and AR
+  162,760,273,920 → 174,839,132,160 (+7.42 %). No held-out number, margin, seed,
+  bar or verdict in this document changes; the record carries a `corrections` entry
+  naming both old and new values.
 - **Wall time and memory.** CPU wall time is MEASURED per arm and per seed and
   reported; it is not a T4 number and not a throughput result.
 - **Objective.** Masked block CE and causal CE are different losses; §4 is the

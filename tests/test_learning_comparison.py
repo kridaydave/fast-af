@@ -7,9 +7,11 @@ import pytest
 import torch
 import torch.nn as nn
 
-from scripts.learning_comparison import (FROZEN, account_from_logs, bits_per_byte,
-                                          build_ar, build_d1, byte_unigram_floor,
-                                          check_protocol, count_parameters, evaluate,
+from scripts.flop_accounting_v2 import V1_D1, V2_D1
+from scripts.learning_comparison import (FROZEN, FLOP_MODEL, account_from_logs, arm_cost,
+                                          bits_per_byte, build_ar, build_d1, byte_unigram_floor,
+                                          check_protocol, check_v2_arms, count_parameters,
+                                          estimated_flops, evaluate, flop_fields, flop_ratio,
                                           held_out_units, main, match_ar_width,
                                           materialize_batches, resolve_frozen, scored_mask,
                                           token_byte_values, token_bytes_from_tokenizer,
@@ -231,3 +233,174 @@ def test_delta_sign_uses_one_quantity_and_brackets_it():
     assert verdict['mean_paired_delta_bpb'] > 0
     assert verdict['decision'] == 'screen-favours-D1'
     assert '30 steps' in verdict['scope'] and '0.89M parameters' in verdict['scope']
+
+
+def v2_frozen():
+    """The arms `FROZEN['v2']` pins, as a frozen dict the model builders accept.
+
+    Built here rather than resolved from a bundle: the training-v1 bundle is not on
+    this device, and the pin is exactly what this test is checking.
+    """
+    v2 = FROZEN['v2']
+    return {'vocab_size': v2['vocab_size'], 'seq_len': v2['context'],
+            'block_size': v2['block_size'], 'batch_size': v2['batch_size'],
+            'd1': dict(v2['d1']), 'ar': dict(v2['ar']), 'd1_backend': 'chunk',
+            'steps': v2['updates']['d1'], 'seed_list': tuple(v2['seed_list']),
+            'validation_contexts': v2['validation_contexts'],
+            'wall_cap_seconds': v2['wall_cap_seconds'],
+            'parameter_tolerance': FROZEN['parameter_tolerance'],
+            'decision_margin_bpb': FROZEN['decision_margin_bpb'],
+            'learning_floor_margin_bpb': FROZEN['learning_floor_margin_bpb'],
+            'bootstrap_iterations': FROZEN['bootstrap_iterations'],
+            'bootstrap_seed': FROZEN['bootstrap_seed']}
+
+
+def test_estimated_flops_counts_the_attention_and_recurrence_terms():
+    """The v1 function was `6 · N · processed`; that is the bug this replaces."""
+    torch.set_num_threads(1)
+    frozen = tiny_frozen()
+    for arm in ('d1', 'ar'):
+        hidden, ar_params = match_ar_width(count_parameters(build_d1(frozen)), frozen)
+        params = count_parameters(build_d1(frozen)) if arm == 'd1' \
+            else count_parameters(build_ar(frozen, hidden))
+        processed = 1_024
+        leading_only = 6 * params * processed
+        cost = arm_cost(arm, params, frozen)
+        total = estimated_flops(arm, params, processed, frozen)
+        assert total == pytest.approx(cost['per_processed']['total'] * processed, rel=1e-12)
+        assert total == pytest.approx(leading_only + cost['per_processed']['attention'] * processed
+                                      + cost['per_processed']['recurrence'] * processed,
+                                      rel=1e-12)
+        assert total > leading_only, 'a leading-term-only count is what v2 replaced'
+    # At the v1 screen's own configuration the two arms sit 1.94 apart per consumed
+    # token, not the 2.02 the stream factor alone gives: the attention terms differ.
+    v1 = {'vocab_size': V1_D1['vocab_size'],
+          'seq_len': 128, 'block_size': 16, 'batch_size': 8, 'd1': dict(FROZEN['d1']),
+          'ar': dict(FROZEN['ar']), 'd1_backend': 'chunk'}
+    v1_params = count_parameters(build_d1(v1))
+    v1_hidden, v1_ar = match_ar_width(v1_params, v1)
+    assert v1_params == 890_700 and v1_ar == 889_984 and v1_hidden == 344
+    assert flop_ratio(v1, v1_params, v1_ar) == pytest.approx(1.9428, abs=5e-4)
+    assert round(30 * 2 * 128 / 127) == 60, 'the v1 formula sized this pair at 60 updates'
+    assert round(30 * flop_ratio(v1, v1_params, v1_ar)) == 58
+
+
+def test_flop_fields_carry_the_measurement_beside_the_estimate(tmp_path):
+    """§3.3's ±10 % estimate-dependent check needs both numbers in the record."""
+    torch.set_num_threads(1)
+    frozen = tiny_frozen()
+    record = {'processed': 2_048, 'wall_seconds': 2.0}
+    fields = flop_fields('d1', count_parameters(build_d1(frozen)), record, frozen)
+    assert fields['estimated_flops_model'] == FLOP_MODEL
+    assert fields['estimated_train_flops'] == pytest.approx(
+        fields['flops_per_processed_token']['total'] * record['processed'], rel=1e-12)
+    assert fields['flops_per_consumed_token']['stream_factor'] == 2.0
+    assert fields['effective_flops_per_second'] == pytest.approx(
+        fields['estimated_train_flops'] / 2.0, rel=1e-12)
+    assert flop_fields('ar', 1_000, {'processed': 10, 'wall_seconds': 0.0},
+                       frozen)['effective_flops_per_second'] is None
+
+
+def test_recorded_cpu_flops_are_the_three_term_model():
+    """Every FLOP count in the v1 record is re-derived, not restated at the old value."""
+    record = json.loads(Path('results_learning_comparison_cpu.json').read_text())
+    frozen = dict(record['frozen'])
+    assert any(entry.get('what') == 'estimated_train_flops'
+               for entry in record['corrections']), 'the correction is not on the record'
+    for run in record['runs']:
+        assert run['estimated_train_flops'] == pytest.approx(
+            estimated_flops(run['arm'], run['params'], run['processed'], frozen), rel=1e-12)
+        assert run['estimated_train_flops'] > 6 * run['params'] * run['processed']
+    values = {(run['arm'], run['estimated_train_flops']) for run in record['runs']}
+    assert values == {('d1', 339_672_268_800.0), ('ar', 174_839_132_160.0)}
+
+
+def test_v2_arms_are_pinned_and_size_the_ar_arm_by_the_three_term_ratio():
+    torch.set_num_threads(1)
+    frozen = v2_frozen()
+    d1_params = count_parameters(build_d1(frozen))
+    ar_hidden, ar_params = match_ar_width(d1_params, frozen)
+    checks = check_v2_arms(frozen, d1_params, ar_hidden, ar_params)
+    assert (d1_params, ar_params, ar_hidden) == (3_630_360, 3_629_760, 499)
+    assert abs(ar_params - d1_params) / d1_params <= FROZEN['parameter_tolerance']
+    assert checks['flop_ratio_d1_over_ar'] == pytest.approx(1.5738, abs=5e-4)
+    ar_steps = round(FROZEN['v2']['updates']['d1'] * checks['flop_ratio_d1_over_ar'])
+    assert ar_steps == 598 == FROZEN['v2']['updates']['ar']
+    # The v1 formula's multiplier — the stream factor alone — would give 761 updates
+    # and let the AR arm spend 27 % more training FLOPs than D1.
+    stream_only = round(FROZEN['v2']['updates']['d1'] * 2 * 1024 / 1023)
+    assert stream_only == 761
+    assert ar_steps * 31.194 / (380 * 49.094) == pytest.approx(1.0, abs=1e-3)
+    assert stream_only * 31.194 / (380 * 49.094) == pytest.approx(1.272, abs=1e-3)
+
+
+def test_v2_refuses_a_config_the_pins_do_not_hold():
+    torch.set_num_threads(1)
+    frozen = v2_frozen()
+    d1_params = count_parameters(build_d1(frozen))
+    ar_hidden, ar_params = match_ar_width(d1_params, frozen)
+    with pytest.raises(ValueError, match='ar ffn width'):
+        check_v2_arms(frozen, d1_params, ar_hidden + 1, ar_params)
+    with pytest.raises(ValueError, match='updates are'):
+        check_v2_arms({**frozen, 'steps': 200}, d1_params, ar_hidden, ar_params)
+    with pytest.raises(ValueError, match='context'):
+        resolve_frozen(FIXTURE, 'v2')
+
+    # §9's budget clause: the pre-registered halved budget is revision v2.1, and it
+    # keeps the ratio, so 190 D1 updates must still size the AR arm at 299.
+    halved = check_v2_arms({**frozen, 'steps': 190}, d1_params, ar_hidden, ar_params)
+    assert (halved['d1_updates'], halved['ar_steps']) == (190, 299)
+    assert halved['budget_revision'] == 'v2.1'
+    assert check_v2_arms(frozen, d1_params, ar_hidden, ar_params)['budget_revision'] == 'v2'
+
+
+def test_v2_refuses_a_step_matched_arm_before_it_trains(tmp_path):
+    """§8 rejects the 380-update AR cell; the harness must refuse it, not train 18 cells."""
+    with pytest.raises(ValueError, match='one cell'):
+        main(['run', '--bundle', str(FIXTURE), '--out', str(tmp_path / 'a.json'),
+              '--protocol', 'v2', '--match', 'both'])
+    with pytest.raises(ValueError, match='context'):
+        main(['run', '--bundle', str(FIXTURE), '--out', str(tmp_path / 'b.json'),
+              '--protocol', 'v2', '--match', 'flops'])
+    assert main(['accounting', '--bundle', str(FIXTURE)]) == 0
+
+
+def test_summarize_reads_the_v2_rule_not_the_v1_one():
+    """v2 §7 is 5 of 6 seeds and a t interval on the mean; v1 asks every seed positive."""
+    from scripts.learning_comparison import summarize
+
+    floor = {'bits_per_byte': 4.5, 'scored_bytes': 6400}
+    seeds = (17, 23, 29, 41, 43, 47)
+    deltas = [0.03, 0.03, 0.03, 0.03, 0.03, -0.005]
+    runs = []
+    for seed, delta in zip(seeds, deltas):
+        runs.append(_equal_byte_run('d1', seed, 1.70))
+        runs.append(_equal_byte_run('ar', seed, 1.70 + delta))
+
+    v2 = summarize(runs, seeds, floor, protocol='v2')
+    assert v2['seed_signs'] == {'positive': 5, 'negative': 1, 'required': 5, 'seeds': 6}
+    assert v2['mean_paired_delta_bpb'] == pytest.approx(0.0242, abs=1e-3)
+    assert v2['t_interval']['ci95'][0] > 0
+    assert v2['t_interval']['half_width_bpb'] == pytest.approx(0.015, abs=1e-3)
+    assert v2['decision'] == 'screen-favours-D1'
+
+    v1 = summarize(runs, seeds, floor, protocol='v1')
+    assert v1['seed_signs']['required'] == 6
+    assert v1['decision'] == 'inconclusive'
+    assert len(v1['stops']) == 1, 'the v2 stops are not attributed to a v1 record'
+
+
+def test_v2_summary_reads_the_flop_matched_ar_cell():
+    """The compared AR row is the 598-update cell, not the 380-update one."""
+    from scripts.learning_comparison import summarize
+
+    floor = {'bits_per_byte': 4.5, 'scored_bytes': 6400}
+    flop_cell = _equal_byte_run('ar', 17, 1.75)
+    flop_cell['match'] = 'estimated-flops'
+    step_cell = _equal_byte_run('ar', 17, 1.90)
+    runs = [_equal_byte_run('d1', 17, 1.70), step_cell, flop_cell]
+
+    summary = summarize(runs, (17,), floor, protocol='v2', ar_match='estimated-flops')
+    assert summary['ar_match'] == 'estimated-flops'
+    assert summary['per_seed']['17']['ar_bits_per_byte'] == pytest.approx(1.75, abs=1e-9)
+    assert summary['per_seed']['17']['paired_delta_bpb'] == pytest.approx(0.05, abs=1e-9)
