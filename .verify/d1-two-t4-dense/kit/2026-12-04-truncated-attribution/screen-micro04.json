@@ -1,0 +1,19 @@
+{
+  "status": "PASS",
+  "micro_batch": 4,
+  "grad_accum": 16,
+  "per_device_micro": 4,
+  "world_size": 1,
+  "updates": 2,
+  "seconds": 20.715844882499994,
+  "consumed": 131072,
+  "processed": 262144,
+  "scored": 66426,
+  "masked_ce": 10.454950809923824,
+  "grad_norm": 2.32010555267334,
+  "optimizer_step_skipped": false,
+  "finite": true,
+  "peak_allocated_bytes": 14134778368,
+  "peak_reserved_bytes": 14797504512,
+  "device_total_memory_bytes": 15637086208
+}

@@ -151,31 +151,37 @@ def measure(d, bundle, output, micro, backend, fused, mode, warmup, window_updat
                                      'timed_seconds': timed_seconds,
                                      'other_untimed_seconds': wall_seconds - warmup_seconds - timed_seconds},
                   final_scale=scaler.get_scale())
+    if d.rank == 0:
+        # The measured numbers land before the profile pass, so a provider that
+        # takes the VM mid-profile cannot cost the record its result.
+        Path(output).write_text(json.dumps(result, indent=2) + '\n')
     if profile is not None and d.rank == 0:
         # After the windows: the profile never warms or times the record.
         result['profile'] = profile_update(d, model, parallel, cfg, loader, generator,
                                            device, profile)
-    if d.rank == 0:
         Path(output).write_text(json.dumps(result, indent=2) + '\n')
     return result
 
 
 def profile_update(d, model, parallel, cfg, loader, generator, device, output, rows=25):
-    """One update under the Torch profiler: where the steady-state GPU time goes.
+    """One micro-step under the Torch profiler: where the steady-state GPU time goes.
 
-    This update runs after the timed windows, so it never warms the measurement
-    and it writes its own table rather than a throughput number.
+    So one stage, and a single micro-step of one update. The table names the same
+    kernels as a whole update at a thirty-second of the recording overhead, which
+    is what let a full-update profile outlive its provider cap. It runs after the
+    timed windows, so it never warms the measurement, and it writes its own table
+    rather than a throughput number.
     """
     from torch.profiler import ProfilerActivity, profile
+    staged = stage_update(cfg, loader, generator, staging=cfg.staging, device=device)
     with profile(activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA],
                  profile_memory=False, record_shapes=False) as prof:
-        staged = stage_update(cfg, loader, generator, staging=cfg.staging, device=device)
-        for index, (inputs, targets, mask, count) in enumerate(staged.micro):
-            with d.sync_context(parallel, index == len(staged.micro) - 1):
-                with torch.autocast('cuda', dtype=torch.float16):
-                    loss = model_masked_loss(model, inputs, targets, mask,
-                                              clean_inputs=targets if cfg.d1_supervision == 'all-blocks' else None)
-                (loss.float() * count / staged.scored).backward()
+        inputs, targets, mask, count = staged.micro[0]
+        with d.sync_context(parallel, len(staged.micro) == 1):
+            with torch.autocast('cuda', dtype=torch.float16):
+                loss = model_masked_loss(model, inputs, targets, mask,
+                                          clean_inputs=targets if cfg.d1_supervision == 'all-blocks' else None)
+            (loss.float() * count / staged.scored).backward()
         torch.cuda.synchronize(device)
     table = prof.key_averages().table(sort_by='cuda_time_total', row_limit=rows)
     Path(output).write_text(table + chr(10), encoding='utf-8')

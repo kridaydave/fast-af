@@ -70,6 +70,60 @@ The screen's per-update seconds are compute-only and are not a throughput
 measurement; nothing about the record's micro-batch selection, which rests on
 measured peak allocation, depends on this.
 
+## Measured on one T4, 2026-12-04: the term is compute, not staging
+
+One Colab T4 (torch 2.14.1+cu130, CUDA 13.0), synthetic fixture, the record's own
+configuration (`chunk-tc`, fused AdamW, fp16 autocast, global batch 64, micro 2,
+accumulation 32, all-blocks, context 1024, block 32). Selection reproduced: micro 8
+OOMed, micro 4 passed at 14,134,778,368 B against the 13,291,523,276 B (85%) margin
+and was rejected, micro 2 passed at 8,136,921,088 B and was selected. Windows
+44.590 + 43.630 + 43.998 s, warmup 23.762 s. All MEASURED, retained at
+[2026-12-04-truncated-attribution](../.verify/d1-two-t4-dense/kit/2026-12-04-truncated-attribution/).
+
+| Segment of one timed update | Mean seconds | Share | Label |
+| --- | ---: | ---: | --- |
+| stage — ids 0.007, mask 0.018, count 0.001 | **0.0263** | 0.12% | MEASURED |
+| compute — 32 micro-steps, forward and backward | **21.959** | 99.66% | MEASURED |
+| step — clip, fused AdamW, scheduler, scaler | **0.0449** | 0.20% | MEASURED |
+| total | 22.030 | | MEASURED |
+
+Per-update totals were 22.461, 22.118, 21.709, 21.906, 21.999, 21.989 — no first
+update of a window is slower than its second. Warmup was 23.762 s (compute 23.412,
+mask 0.216 of which is the cold first mask draw, count 0.001). Aggregate over the
+timed windows: 786,432 / 132.218 = **5,947.98 processed/s**. Peak allocation stayed
+at 8,129,464,320–8,151,225,344 B allocated and 8,394,899,456–8,701,083,648 B
+reserved, the record's own figures.
+
+**H1 is refuted, and H2 has no signature.** Host staging is 0.026 s per update, not
+10.45, and no window's first update is slower than its second. The `fast` candidate
+is therefore priced down by measurement before it runs: the entire stage segment it
+can touch is 0.026 s/update = 0.16 s of a 152 s wall = **0.1%**, against a 16.3%
+requirement. It should not be promoted on the strength of that.
+
+**The 1.94× is inside compute, and it reproduces inside one session.** The
+micro-batch screen measured 11.368 s per update in this same run, while the
+throughput phase measured 22.030 s per update for the same 131,072 processed tokens,
+the same peak, the same code path and the same process family. Only 0.026 s of that
+update is staging. So the difference is a *state* of the run, not a line of the
+update: the screen builds its 32 staged micro-batches once, outside the timer, and
+reuses them across both timed updates, while the throughput phase builds each
+update's micro-batches inside it.
+
+That is the next thing to attribute and it is one bounded session, not a sweep: the
+`guard` windows as measured here, the same staging built once outside the timer under
+the same frozen recipe, and one profiler pass of one micro-step per condition, with
+the result JSON written before the profile pass so a provider that takes the VM
+mid-profile cannot cost the record its numbers. If the prebuilt condition reproduces
+~11.4 s/update under the frozen recipe, the kernel table names what the inline
+condition pays for; if it does not, the screen's 11.368 s was itself an artifact and
+the gate needs a real compute speedup, which is a different conversation.
+
+This session also cost the record something worth stating: it died at ~12 minutes of
+its 1,200 s provider cap, mid-run, and took `wall_seconds`, the resume report, the
+profiler table and the `fast` and `alloc` candidates with it. Those are **UNMEASURED**,
+not "not tried by choice", and the controller could not record `NOT_TRIED_BUDGET`
+because it died with the VM.
+
 ## Two arithmetic slips in the prose, not in the numbers
 
 The issue brief and the README summarise the record as "127.53 s of measured
