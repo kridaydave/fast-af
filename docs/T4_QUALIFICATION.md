@@ -137,6 +137,15 @@ These are the existing project thresholds, not new ones:
 | **6,000 – 13,000** | `PASS` on the stop threshold, `ABOVE_STOP_BELOW_GREEN_BAND`. |
 | **< 6,000** | `REJECT_BELOW_STOP_THRESHOLD`: do not select this configuration. |
 
+The 6,000 stop and 13,000 green band were recorded against the **single-T4
+native `chunk` version-2** path: [D1_ARCHITECTURE.md](D1_ARCHITECTURE.md) says
+"Version 2 clears the 6,000 processed-token/s stop threshold on T4" and "does
+not satisfy the 13,000" green band. This kit's primary run is `chunk-tc` with
+fused AdamW at micro-batch 2 on one T4, so its gate verdict is evidence about
+**this configuration on one T4**, not proof that the dense path is slow in
+general. The two-T4 scaling question stays open behind it, and a changed
+backend, precision or batching needs its own measurement.
+
 Additional hard gates: resume continuity `PASS`; every timed update applied (no
 AMP skip); measured peak allocation under 85% of device memory at the selected
 micro-batch; device count matches world size and every device is T4/SM75; bundle
