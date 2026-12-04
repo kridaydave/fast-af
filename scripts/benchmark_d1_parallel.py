@@ -26,7 +26,8 @@ from scripts.train_diffusion import (TrainConfig, ShardLoader, Prefetch, block_d
 
 def run(bundle, output, world_size=1, micro=8, backend='chunk', fused=False, mode='uniform',
         warmup=4, window_updates=4, windows=3, wall_cap=600, supervision='frontier',
-        staging='guarded', profile=None, compile=False, compile_mode='default'):
+        staging='guarded', profile=None, compile=False, compile_mode='default',
+        reference=False):
     if (world_size not in (1, 2) or micro not in (1, 2, 4, 8, 16) or 64 % micro or micro % world_size
             or not 1 <= warmup <= 4 or not 1 <= windows <= 3 or not 1 <= window_updates <= 8
             or warmup + windows * window_updates > 32 or not 0 < wall_cap <= 600
@@ -40,19 +41,22 @@ def run(bundle, output, world_size=1, micro=8, backend='chunk', fused=False, mod
         try:
             return measure(d, bundle, output, micro, backend, fused, mode, warmup,
                            window_updates, windows, wall_cap, supervision, staging, profile,
-                           compile, compile_mode)
+                           compile, compile_mode, reference)
         finally:
             d.close()
 
 
 def measure(d, bundle, output, micro, backend, fused, mode, warmup, window_updates, windows, wall_cap,
-            supervision, staging='guarded', profile=None, compile=False, compile_mode='default'):
+            supervision, staging='guarded', profile=None, compile=False, compile_mode='default',
+            reference=False):
     device = d.device
     manifest = load_manifest(bundle, verify_hashes=True)
     if manifest['seq_len'] != 1024 or bundle_vocab(bundle) != 32000:
         raise ValueError('probe requires context 1024 and the 32000-token vocabulary')
-    if torch.cuda.get_device_name(device) != 'Tesla T4' or torch.cuda.get_device_capability(device) != (7, 5):
-        raise ValueError('probe requires actual Tesla T4 / SM75 hardware on every rank')
+    if (not reference and (torch.cuda.get_device_name(device) != 'Tesla T4'
+                           or torch.cuda.get_device_capability(device) != (7, 5))):
+        raise ValueError('probe requires actual Tesla T4 / SM75 hardware on every rank; '
+                         'pass --reference-device to time a reference host')
     torch.set_num_threads(1)
     torch.backends.cuda.matmul.allow_tf32 = False
     torch.backends.cudnn.allow_tf32 = False
@@ -194,7 +198,7 @@ def measure(d, bundle, output, micro, backend, fused, mode, warmup, window_updat
 
 
 def compile_only(d, bundle, output, micro, backend, fused, mode, supervision,
-                 compile_mode='default'):
+                 compile_mode='default', reference=False):
     """Pay Inductor's compilation once, outside any throughput budget.
 
     Builds the model exactly as the probe does, compiles it, and runs one full
@@ -207,8 +211,10 @@ def compile_only(d, bundle, output, micro, backend, fused, mode, supervision,
     manifest = load_manifest(bundle, verify_hashes=True)
     if manifest['seq_len'] != 1024 or bundle_vocab(bundle) != 32000:
         raise ValueError('probe requires context 1024 and the 32000-token vocabulary')
-    if torch.cuda.get_device_name(device) != 'Tesla T4' or torch.cuda.get_device_capability(device) != (7, 5):
-        raise ValueError('probe requires actual Tesla T4 / SM75 hardware')
+    if (not reference and (torch.cuda.get_device_name(device) != 'Tesla T4'
+                           or torch.cuda.get_device_capability(device) != (7, 5))):
+        raise ValueError('probe requires actual Tesla T4 / SM75 hardware; '
+                         'pass --reference-device to compile on a reference host')
     torch.set_num_threads(1)
     torch.manual_seed(73)
     torch.cuda.manual_seed_all(73)
@@ -303,6 +309,9 @@ def main():
     p.add_argument('--compile', action='store_true')
     p.add_argument('--compile-mode', choices=('default', 'max-autotune'), default='default')
     p.add_argument('--profile', type=Path)
+    p.add_argument('--reference-device', action='store_true',
+                   help='time a non-T4 host as a separate configuration; it cannot clear '
+                        'the frozen 6,000 T4 stop')
     p.add_argument('--compile-only', action='store_true',
                    help='pay compilation outside a throughput budget; reports no throughput')
     a = p.parse_args()
@@ -311,13 +320,13 @@ def main():
             d = DistributedTraining(a.world_size, 'cuda')
             try:
                 compile_only(d, a.bundle, a.out, a.micro, a.backend, a.fused, a.mode,
-                             a.supervision, a.compile_mode)
+                             a.supervision, a.compile_mode, a.reference_device)
             finally:
                 d.close()
         return
     run(a.bundle, a.out, a.world_size, a.micro, a.backend, a.fused, a.mode,
         a.warmup, a.window_updates, a.windows, a.wall_cap, a.supervision,
-        a.staging, a.profile, a.compile, a.compile_mode)
+        a.staging, a.profile, a.compile, a.compile_mode, a.reference_device)
 
 
 if __name__ == '__main__':

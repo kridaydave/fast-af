@@ -8,11 +8,15 @@ import torch
 
 from experiments.d1_two_t4.package import NOTEBOOK, package
 from experiments.d1_two_t4.qualify import (RECORD_PROCESSED_TOKENS_PER_SECOND, continuity,
-                                           rng_state_equal, select_micro, summarize_candidate,
-                                           summarize_windows, verdict_from)
+                                           device_report, rng_state_equal, select_micro,
+                                           summarize_candidate, summarize_windows, verdict_from)
 from scripts.prepare_corpus import filehash, write_manifest
 from scripts.train_diffusion import (SPECIAL_IDS, ShardLoader, TrainConfig, scaled_backward,
                                      stage_update)
+
+
+T4_DEVICE = {'names': ['Tesla T4'], 'capabilities': [[7, 5]], 't4': True}
+P100_DEVICE = {'names': ['Tesla P100-PCIE-16GB'], 'capabilities': [[6, 0]], 't4': False}
 
 
 def fake_bundle(root):
@@ -307,19 +311,19 @@ def test_verdict_reads_the_peak_margin_from_the_candidate_row():
     spec = {'name': 'compiled', 'staging': 'guarded', 'compile': True, 'allocator': None}
     row = summarize_candidate(spec, benchmark, total_memory=15_637_086_208)
     assert row['peak_margin_ok'] is True and 'peak_margin_ok' not in row['throughput']
-    status, throughput, verdict = verdict_from(row, {'status': 'PASS'})
+    status, throughput, verdict = verdict_from(row, {'status': 'PASS'}, T4_DEVICE)
     assert status == 'REJECT_BELOW_STOP_THRESHOLD' and verdict['status'] == status
     assert verdict['resume_exact'] is True and verdict['band'] == row['band']
     assert throughput is row['throughput']
     fast = summarize_candidate(spec, {'windows': windows, 'wall_seconds': 120.0,
                                       'warmup_seconds': 23.26},
                                total_memory=15_637_086_208)
-    passed, _, verdict_pass = verdict_from(fast, {'status': 'PASS'})
+    passed, _, verdict_pass = verdict_from(fast, {'status': 'PASS'}, T4_DEVICE)
     assert passed == 'PASS' and verdict_pass['status'] == 'PASS'
     tight = summarize_candidate(spec, benchmark, total_memory=11)
     assert tight['peak_margin_ok'] is False
     with pytest.raises(RuntimeError, match='85% device-memory margin'):
-        verdict_from(tight, {'status': 'PASS'})
+        verdict_from(tight, {'status': 'PASS'}, T4_DEVICE)
 
 
 def test_a_backward_goes_through_the_scaler_and_the_compile_phase_uses_it():
@@ -333,3 +337,64 @@ def test_a_backward_goes_through_the_scaler_and_the_compile_phase_uses_it():
     compile_phase = text.split('def compile_only', 1)[1]
     assert ('scaled_backward(scaler, loss.float() * count / staged.scored)'
             in compile_phase)
+
+
+def test_a_non_t4_host_is_a_separate_configuration_and_cannot_clear_the_t4_stop():
+    """The frozen stop is a T4 number: name the card and refuse the claim, don't refuse the run."""
+    windows = [{'window': index, 'seconds': seconds, 'consumed': 131072, 'processed': 262144,
+                'scored': 65557, 'skipped': 0, 'peak_allocated_per_rank': 10,
+                'peak_reserved_per_rank': 20, 'updates': []}
+               for index, seconds in enumerate((18.0, 17.9, 17.8))]
+    benchmark = {'windows': windows, 'wall_seconds': 60.0, 'warmup_seconds': 23.26}
+    row = summarize_candidate({'name': 'guard', 'staging': 'guarded', 'compile': False,
+                               'allocator': None}, benchmark, total_memory=15_637_086_208)
+    assert row['band'] != 'BELOW_STOP_THRESHOLD'
+    with pytest.raises(RuntimeError, match='not a Tesla T4'):
+        device_report({'devices': [{'name': 'Tesla P100-PCIE-16GB', 'capability': [6, 0],
+                                    'total_memory': 17_000_000_000}]})
+    assert device_report({'devices': [{'name': 'Tesla P100-PCIE-16GB', 'capability': [6, 0],
+                                       'total_memory': 17_000_000_000}]}, reference=True) \
+        == P100_DEVICE
+    status, _, verdict = verdict_from(row, {'status': 'PASS'}, P100_DEVICE)
+    assert status == 'REFERENCE_ONLY_DEVICE' and verdict['clears_t4_stop'] is False
+    assert verdict['device'] == 'Tesla P100-PCIE-16GB'
+    t4_status, _, t4_verdict = verdict_from(row, {'status': 'PASS'}, T4_DEVICE)
+    assert t4_status == 'PASS' and t4_verdict['clears_t4_stop'] is True
+
+
+def test_kaggle_package_embeds_the_kit_names_the_device_and_keeps_the_bound(tmp_path):
+    """A Kaggle kernel gets the same batch and caps, one pinned T4, and the card named."""
+    from experiments.d1_two_t4.kaggle import (KERNEL, METADATA, NOTEBOOK,
+                                              package as package_kaggle)
+    from experiments.d1_two_t4.synthetic_bundle import build
+
+    bundle = tmp_path / 'fixture'
+    build(bundle, train_sequences=4, validation_sequences=1)
+
+    script_dir = package_kaggle(bundle, tmp_path / 'kernel')
+    metadata = json.loads((script_dir / METADATA).read_text())
+    assert metadata['kernel_type'] == 'script' and metadata['enable_gpu'] is True
+    assert metadata['enable_internet'] is False and metadata['is_private'] is True
+    assert metadata['code_file'] == KERNEL and metadata['dataset_sources'] == []
+    source = (script_dir / KERNEL).read_text()
+    assert 'CUDA_VISIBLE_DEVICES"] = "0"' in source
+    assert 'gpus present' in source and '"unused"' in source
+    assert 'nvidia-smi' in source and 'torch.__version__' in source
+    assert 'cannot clear the T4 bar' in source
+    assert '"--job-cap", str(JOB_CAP)' in source and 'JOB_CAP = 1100' in source
+    assert 'ATTEMPT_CAP = 1200' in source and 'STATUS:' in source
+    record = json.loads((script_dir / 'package.json').read_text())
+    assert record['mode'] == 'script' and record['gpus_pinned'] == 1
+    assert record['phase_caps'] == {'compile': 420, 'throughput': 300, 'job': 1100}
+    assert record['stop_processed_tokens_per_second'] == 6000.0
+    assert record['bundle'] == 'embedded' and record['reference_device'] is False
+    assert len(record['source_commit']) == 40
+
+    notebook_dir = package_kaggle(bundle, tmp_path / 'notebook', mode='notebook')
+    notebook = json.loads((notebook_dir / NOTEBOOK).read_text())
+    for index, cell in enumerate(c for c in notebook['cells'] if c['cell_type'] == 'code'):
+        compile(''.join(cell['source']), f'<kaggle cell {index}>', 'exec')
+    markdown = ''.join(''.join(cell['source']) for cell in notebook['cells']
+                       if cell['cell_type'] == 'markdown')
+    assert 'Tesla T4' in markdown and 'REFERENCE_ONLY_DEVICE' in markdown
+    assert 'no dataset and no internet' in ' '.join(markdown.split())
