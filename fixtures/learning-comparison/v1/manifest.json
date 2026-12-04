@@ -1,0 +1,90 @@
+{
+  "benchmarks": {},
+  "counts": {},
+  "dtype": "<u2",
+  "fingerprint": "9e190b5e30f5445c6a1aad24ceec9c6e4e1d8bad74956aba18c95ecf83f552a7",
+  "fixture": {
+    "documents_per_bucket": 4000,
+    "generator": "scripts/build_learning_fixture.py",
+    "generator_sha256": "30115a73be74a7306d4cfef698afea9c7a4a08db048199b02e5efd37db8fa0a7",
+    "kind": "synthetic learning-comparison fixture",
+    "note": "synthetic screen fixture; not the real corpus",
+    "seed": 41
+  },
+  "mixture": {
+    "interleave": "seeded 20-sequence cycles",
+    "weights": {
+      "code": 10,
+      "math": 3,
+      "web": 7
+    }
+  },
+  "outputs": {
+    "train": {
+      "path": "train-00000.bin",
+      "sha256": "5b33083372fcba2b67c2fb828c4af5efdeeb9e4598524100375bbc0f1f1fa51d"
+    },
+    "validation": {
+      "path": "validation-00000.bin",
+      "sha256": "9ebc0b782cbb51c84ccff8a45810427ccce95c778364b22cefe6845510005361"
+    }
+  },
+  "schema": "training-mixture/v1",
+  "seq_len": 128,
+  "smoke_only": true,
+  "sources": [
+    {
+      "bucket": "code",
+      "dataset_repo": "authored in-repo synthetic generator",
+      "license": "inherited from repository",
+      "revision": "working tree"
+    },
+    {
+      "bucket": "web",
+      "dataset_repo": "authored in-repo synthetic generator",
+      "license": "inherited from repository",
+      "revision": "working tree"
+    },
+    {
+      "bucket": "math",
+      "dataset_repo": "authored in-repo synthetic generator",
+      "license": "inherited from repository",
+      "revision": "working tree"
+    }
+  ],
+  "special_ids": {
+    "[BOS]": 4,
+    "[EOS]": 1,
+    "[MASK]": 0,
+    "[PAD]": 2,
+    "[UNK]": 3
+  },
+  "splits": {
+    "train": {
+      "sequences": 3200,
+      "shards": [
+        {
+          "path": "train-00000.bin",
+          "sequences": 3200,
+          "sha256": "5b33083372fcba2b67c2fb828c4af5efdeeb9e4598524100375bbc0f1f1fa51d",
+          "tokens": 409600
+        }
+      ],
+      "tokens": 409600
+    },
+    "validation": {
+      "sequences": 800,
+      "shards": [
+        {
+          "path": "validation-00000.bin",
+          "sequences": 800,
+          "sha256": "9ebc0b782cbb51c84ccff8a45810427ccce95c778364b22cefe6845510005361",
+          "tokens": 102400
+        }
+      ],
+      "tokens": 102400
+    }
+  },
+  "tokenizer_manifest_sha256": "b8cd1d9f2ca9455f97716a1729ded64a90368a8e403cb98452a420d00501947a",
+  "tokenizer_sha256": "0231b34886366c0583e980aab28c633f2262a24f12f6353fe62ca608077d691e"
+}
