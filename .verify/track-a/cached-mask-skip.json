@@ -1,0 +1,168 @@
+{
+  "id": "track-a-1-cached-mask-skip",
+  "status": "FAIL",
+  "frozen_bar": {
+    "max_token_mismatches": 0,
+    "min_forward_reduction": 0.15,
+    "tokens_compared": 8192
+  },
+  "measured": {
+    "tokens_compared": 8192,
+    "token_mismatches": 4174,
+    "reference_passes": 2336,
+    "variant_passes": 1532,
+    "forward_reduction": 0.3441780821917808,
+    "skip_events": 222,
+    "rounds_skipped": 804,
+    "latency_reduction": 0.3745979664284589,
+    "median_ms_reference_per_prompt": 32366.7,
+    "median_ms_variant_per_prompt": 20242.2
+  },
+  "config": {
+    "d_model": 320,
+    "n_layers": 8,
+    "attention_every": 4,
+    "query_heads": 5,
+    "kv_heads": 1,
+    "head_dim": 64,
+    "ffn_hidden": 864,
+    "gdn_heads": 2,
+    "gdn_key_dim": 64,
+    "gdn_value_dim": 128,
+    "conv_width": 4,
+    "block_size": 32,
+    "vocab_size": 32000,
+    "context": 1152,
+    "model": {
+      "d_model": 160,
+      "n_layers": 8,
+      "attention_every": 4,
+      "query_heads": 5,
+      "kv_heads": 1,
+      "head_dim": 32,
+      "ffn_hidden": 432,
+      "gdn_heads": 2,
+      "gdn_key_dim": 64,
+      "gdn_value_dim": 128,
+      "conv_width": 4,
+      "block_size": 32,
+      "vocab_size": 32000,
+      "context": 1152
+    },
+    "seed": 0,
+    "batch": 1,
+    "steps": 8,
+    "prompts": 8,
+    "prompt_tokens": 128,
+    "generated_tokens_per_prompt": 1024,
+    "weights": "random initialization; no checkpoint",
+    "decoder": "fixed-length greedy confidence decode (D1LM.generate)"
+  },
+  "per_prompt": [
+    {
+      "prompt": 0,
+      "token_mismatches": 571,
+      "reference_passes": 292,
+      "variant_passes": 180,
+      "forward_reduction": 0.3836,
+      "skip_events": 27,
+      "rounds_skipped": 112,
+      "reference_ms": 34246.1,
+      "variant_ms": 17470.5
+    },
+    {
+      "prompt": 1,
+      "token_mismatches": 490,
+      "reference_passes": 292,
+      "variant_passes": 178,
+      "forward_reduction": 0.3904,
+      "skip_events": 29,
+      "rounds_skipped": 114,
+      "reference_ms": 33770.5,
+      "variant_ms": 17412.9
+    },
+    {
+      "prompt": 2,
+      "token_mismatches": 551,
+      "reference_passes": 292,
+      "variant_passes": 186,
+      "forward_reduction": 0.363,
+      "skip_events": 31,
+      "rounds_skipped": 106,
+      "reference_ms": 45126.4,
+      "variant_ms": 32643.7
+    },
+    {
+      "prompt": 3,
+      "token_mismatches": 527,
+      "reference_passes": 292,
+      "variant_passes": 196,
+      "forward_reduction": 0.3288,
+      "skip_events": 25,
+      "rounds_skipped": 96,
+      "reference_ms": 81032.6,
+      "variant_ms": 62376.6
+    },
+    {
+      "prompt": 4,
+      "token_mismatches": 500,
+      "reference_passes": 292,
+      "variant_passes": 207,
+      "forward_reduction": 0.2911,
+      "skip_events": 29,
+      "rounds_skipped": 85,
+      "reference_ms": 30962.9,
+      "variant_ms": 20160.0
+    },
+    {
+      "prompt": 5,
+      "token_mismatches": 521,
+      "reference_passes": 292,
+      "variant_passes": 185,
+      "forward_reduction": 0.3664,
+      "skip_events": 31,
+      "rounds_skipped": 107,
+      "reference_ms": 27150.8,
+      "variant_ms": 26446.5
+    },
+    {
+      "prompt": 6,
+      "token_mismatches": 508,
+      "reference_passes": 292,
+      "variant_passes": 195,
+      "forward_reduction": 0.3322,
+      "skip_events": 25,
+      "rounds_skipped": 97,
+      "reference_ms": 27989.3,
+      "variant_ms": 20324.4
+    },
+    {
+      "prompt": 7,
+      "token_mismatches": 506,
+      "reference_passes": 292,
+      "variant_passes": 205,
+      "forward_reduction": 0.2979,
+      "skip_events": 25,
+      "rounds_skipped": 87,
+      "reference_ms": 23015.7,
+      "variant_ms": 17320.2
+    }
+  ],
+  "scope": "CPU FP32 decode equivalence only; no CUDA, T4 throughput or quality claim",
+  "elapsed_seconds": 517.92,
+  "provenance": {
+    "device": "cpu",
+    "dtype": "float32",
+    "torch": "2.15.0+cpu",
+    "python": "3.14.8",
+    "threads": 1,
+    "machine": "x86_64",
+    "cuda_available": false,
+    "git_commit": "98d7169f52e2bb7ee802149d585f74e235590e4a",
+    "weights": "random initialization; no checkpoint"
+  },
+  "frozen_source_sha256": {
+    "probe_cached_mask_skip.py": "0efc4ab195d5d0aac59c5b55b15fdd1fbaabdf7555372d88b46f79c668b196e1",
+    "track_a_probes.py": "657a3f30a51e925e7ce7e926a559a416727c8103054a4da5ea66b67c3e46cc92"
+  }
+}

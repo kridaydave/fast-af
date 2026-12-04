@@ -1,0 +1,68 @@
+{
+  "id": "track-a-3-kv-eviction",
+  "status": "PASS",
+  "frozen_bar": {
+    "metric": "top-1 parity on random weights",
+    "fail_below": 0.9,
+    "sinks": 4,
+    "window": 128
+  },
+  "measured": {
+    "top1_parity": 1.0,
+    "positions": 1024,
+    "kl_nats_per_position": 0.0011870046146214008,
+    "greedy_agreement_diagnostic": 0.827343761920929,
+    "greedy_tokens": 256,
+    "cache_bytes_full": 1048576,
+    "cache_bytes_evicted": 135168,
+    "cache_reduction": 0.87109375
+  },
+  "instrument_check": {
+    "identical_without_eviction": true,
+    "parity_without_eviction": 1.0
+  },
+  "full_width_derived_fp16_bytes": {
+    "full": 2097152,
+    "evicted": 270336
+  },
+  "config": {
+    "d_model": 320,
+    "n_layers": 8,
+    "attention_every": 4,
+    "query_heads": 5,
+    "kv_heads": 1,
+    "head_dim": 64,
+    "ffn_hidden": 864,
+    "gdn_heads": 2,
+    "gdn_key_dim": 64,
+    "gdn_value_dim": 128,
+    "conv_width": 4,
+    "block_size": 32,
+    "vocab_size": 32000,
+    "context": 1280,
+    "seed": 0,
+    "batch": 1,
+    "prompt_positions": 1024,
+    "greedy_tokens": 256,
+    "weights": "random initialization; no checkpoint",
+    "attention_layers": 2,
+    "evicted_layers": "every attention layer; GDN state retained"
+  },
+  "scope": "CPU FP32 parity only; no CUDA, T4 throughput or model-quality claim",
+  "elapsed_seconds": 115.01,
+  "provenance": {
+    "device": "cpu",
+    "dtype": "float32",
+    "torch": "2.15.0+cpu",
+    "python": "3.14.8",
+    "threads": 2,
+    "machine": "x86_64",
+    "cuda_available": false,
+    "git_commit": "8ffdfa87290562f39e6d5a770edf9fc05da78dee",
+    "weights": "random initialization; no checkpoint"
+  },
+  "frozen_source_sha256": {
+    "probe_kv_eviction.py": "5ba9cfd6c1e44e35141a7247f5c82f3b577a83f40c768ff117b03831505670d1",
+    "track_a_probes.py": "657a3f30a51e925e7ce7e926a559a416727c8103054a4da5ea66b67c3e46cc92"
+  }
+}
