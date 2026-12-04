@@ -655,12 +655,14 @@ synthetic-fixture cell. Without the flag the harness runs v1 exactly as before, 
   budget from the instantiated models, compares them to `FROZEN['v2']`, and refuses
   the run on any drift. A config the harness reads but `FROZEN` does not pin is a
   config that can drift between this document and the run.
-- **The hashes.** `FROZEN['v2']`'s three hash fields are **filled** from the packed
-  bundle recorded at `.verify/training-v1-v2-bundle` — tokenizer `c0e723b6…`, bundle
-  manifest `ce05d6e0…`, and both packed shard `sha256`s — so `check_protocol` refuses
-  a different bundle rather than freezing hashes at the session. (They were left
-  `None` while no bundle existed, and `check_protocol` labelled such a run
-  `frozen-at-session`; that state is now unreachable.)
+- **The hashes.** `FROZEN['v2']`'s three hash fields are **filled at review time**,
+  from the packed bundle recorded at `.verify/training-v1-v2-bundle` — tokenizer
+  `c0e723b6…`, bundle manifest `ce05d6e0…`, and both packed shard `sha256`s — so
+  `check_protocol` refuses a different bundle rather than freezing hashes at the
+  session. This replaces the earlier plan's "filled at freeze time, at the session"
+  (§9) because a bundle now exists and no result exists to move a pin; the runtime
+  abort is unchanged. A rebuild with no record still gets `frozen-at-session`, which
+  is now reachable only by emptying the pins deliberately.
 - **The update budget.** 16,384 consumed tokens per update is passed to the loader as
   16 sequences, not as two accumulated micro-batches of 8. For equal-length
   sequences and a mean-token loss those are the same gradient; the record states
@@ -678,15 +680,19 @@ synthetic-fixture cell. Without the flag the harness runs v1 exactly as before, 
   not be checked from the record. Checkpoint *retention* is still FAAF-3's, not this
   harness's.
 
-**Data precondition.** The bundle is `training-mixture/v1`, this repository's own
-corpus (`docs/TRAINING_DATA.md`), and it is **not on this device**: the Stack source
-is gated and the build needs both benchmark suites for decontamination. The frozen
-block's three hash fields (`manifest_sha256`, `tokenizer_sha256`, shard `sha256`s)
-are therefore empty in this revision and are filled **at freeze time, at the session,
-before any optimisation step**, by the verification pass that the bundle loader
-already runs. A session that cannot verify them aborts before training. A run on any
-other bundle is labelled `exploratory` and carries no verdict — v1's
-`--allow-unfrozen-fixture` discipline, unchanged. No feasibility case text enters the
+**Data precondition.** The bundle is `training-mixture/v1` over this repository's
+own corpus (`docs/TRAINING_DATA.md`), packed at the 768-entry tokenizer to 957 train
+and 24 validation cycles (§8.1), and recorded at `.verify/training-v1-v2-bundle`.
+**This is a change from the earlier plan, and it is stronger, not weaker.** The three
+hash fields (`manifest_sha256`, `tokenizer_sha256`, shard `sha256`s) were empty in the
+previous revision because no bundle existed, and were to be filled *at the session,
+before any optimisation step*; they are now filled here, from the recorded bundle, so
+the frozen block is complete and checkable at review time instead of three weeks
+later. The session's job changes from filling to **verifying** — the runtime abort on
+a mismatch is unchanged and stays, because a pin nobody checks at the session is a
+constant, not a guard: a bundle that does not match aborts before the first
+optimisation step. A run on any other bundle is labelled `exploratory` and carries no
+verdict — v1's `--allow-unfrozen-fixture` discipline, unchanged. No feasibility case text enters the
 bundle, and the packer refuses any prepared corpus carrying a case from
 `feasibility/v1/`.
 
