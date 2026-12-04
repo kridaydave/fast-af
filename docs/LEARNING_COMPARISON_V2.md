@@ -484,11 +484,15 @@ oversampling. `scripts/learning_comparison.py::check_v2_corpus` recomputes every
 number in this table from the pinned updates and the pinned corpus totals and
 refuses a drift, so a document, a pin and a builder cannot disagree.
 
-**A conclusion this weakens.** §6's seed-sd prior (0.0167 bits/byte, from v1's
-screen) was measured on the v1 fixture, which was 50 % code. With code absent the
-run measures a different mixture, so that prior is an ESTIMATE carried across a
-mixture change and §6's half-widths inherit that weakness. It does not change the
-decision rule; it is stated rather than implied.
+**What the corpus costs in resolving power: nothing on the step budget, and the
+mixture transfer on the prior.** No update is given up to fit the corpus — the
+requirement is 12.57 % of what is available, so 380 and 598 stand, the 1.5738 ratio
+stands, and the 0.0075 % residual stands. What does move is §6's seed-sd prior
+(0.0167 bits/byte), which v1's screen measured on a fixture that was 50 % code: with
+code absent the run measures a different mixture, so the prior is an ESTIMATE
+carried across a mixture change and §6's half-widths inherit that weakness. It does
+not change the decision rule; it is stated rather than implied. Nothing in this
+document claims anything about code on this corpus, because there is none in it.
 
 **The checkpoint the AR arm must be: the one at update 598.** Not 380 — at 380 the
 AR arm would have spent only 64 % of its FLOP budget and "matched compute" would
