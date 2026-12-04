@@ -11,7 +11,8 @@ from experiments.d1_two_t4.qualify import (RECORD_PROCESSED_TOKENS_PER_SECOND, c
                                            rng_state_equal, select_micro, summarize_candidate,
                                            summarize_windows, verdict_from)
 from scripts.prepare_corpus import filehash, write_manifest
-from scripts.train_diffusion import SPECIAL_IDS, ShardLoader, TrainConfig, stage_update
+from scripts.train_diffusion import (SPECIAL_IDS, ShardLoader, TrainConfig, scaled_backward,
+                                     stage_update)
 
 
 def fake_bundle(root):
@@ -319,3 +320,16 @@ def test_verdict_reads_the_peak_margin_from_the_candidate_row():
     assert tight['peak_margin_ok'] is False
     with pytest.raises(RuntimeError, match='85% device-memory margin'):
         verdict_from(tight, {'status': 'PASS'})
+
+
+def test_a_backward_goes_through_the_scaler_and_the_compile_phase_uses_it():
+    """`optimizer_step` unscales what `scaled_backward` scaled; a harness path cannot skip it."""
+    scaler = torch.amp.GradScaler('cpu', enabled=False)
+    weight = torch.tensor(2.0, requires_grad=True)
+    scaled_backward(scaler, weight * 3.0)
+    assert weight.grad is not None and float(weight.grad) == 3.0
+    source = Path(__file__).resolve().parents[1] / 'scripts' / 'benchmark_d1_parallel.py'
+    text = source.read_text()
+    compile_phase = text.split('def compile_only', 1)[1]
+    assert ('scaled_backward(scaler, loss.float() * count / staged.scored)'
+            in compile_phase)

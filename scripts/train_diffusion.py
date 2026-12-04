@@ -804,6 +804,16 @@ def build_model(cfg, vocab, seq_len):
     return DiffusionLM(vocab, seq_len, cfg.d_model, cfg.n_layers, cfg.n_heads, cfg.mlp_ratio)
 
 
+def scaled_backward(scaler, weighted):
+    """Scale then backward: how a gradient reaches the optimizer under AMP.
+
+    Every backward that feeds an optimizer step goes through here, so a harness
+    path cannot drift from the trainer's AMP bookkeeping: `optimizer_step`
+    unscales what this scaled, and the two must agree.
+    """
+    scaler.scale(weighted).backward()
+
+
 def optimizer_step(model, optimizer, scheduler, scaler, grad_clip):
     """Clip unscaled gradients; skip AMP overflow without advancing the schedule."""
     if scaler.is_enabled():
@@ -1253,7 +1263,7 @@ def _train(cfg, resume, log, distributed, controls):
                         weighted = summed / masked_total
                 if not distributed.finite(summed):
                     raise FloatingPointError(f'non-finite loss at step {step + 1}')
-                scaler.scale(weighted).backward()
+                scaled_backward(scaler, weighted)
                 loss_sum += summed.detach()
         lr_used = optimizer.param_groups[0]['lr']
         grad_norm, skipped = optimizer_step(model, optimizer, scheduler, scaler, cfg.grad_clip)

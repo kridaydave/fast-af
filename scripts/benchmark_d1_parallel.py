@@ -20,7 +20,8 @@ if not __package__:
 from scripts.distributed_training import DistributedTraining
 from scripts.train_diffusion import (TrainConfig, ShardLoader, Prefetch, block_diffusion_mask,
     all_blocks_diffusion_mask, build_model, build_optimizer, model_masked_loss, optimizer_step,
-    load_manifest, bundle_vocab, bundle_provenance, d1_training_execution, stage_update)
+    load_manifest, bundle_vocab, bundle_provenance, d1_training_execution, stage_update,
+    scaled_backward)
 
 
 def run(bundle, output, world_size=1, micro=8, backend='chunk', fused=False, mode='uniform',
@@ -235,7 +236,7 @@ def compile_only(d, bundle, output, micro, backend, fused, mode, supervision,
             with torch.autocast('cuda', dtype=torch.float16):
                 loss = model_masked_loss(model, inputs, targets, mask,
                                          clean_inputs=targets if supervision == 'all-blocks' else None)
-            (loss.float() * count / staged.scored).backward()
+            scaled_backward(scaler, loss.float() * count / staged.scored)
         loss_sum += (loss.float() * count).detach()
     optimizer_step(model, optimizer, scheduler, scaler, 1.0)
     torch.cuda.synchronize(device)
@@ -274,10 +275,10 @@ def profile_update(d, model, parallel, cfg, loader, generator, device, output, r
                                           clean_inputs=targets if cfg.d1_supervision == 'all-blocks' else None)
             (loss.float() * count / staged.scored).backward()
         torch.cuda.synchronize(device)
-    table = prof.key_averages().table(sort_by='cuda_time_total', row_limit=rows)
+    table = prof.key_averages().table(sort_by='device_time_total', row_limit=rows)
     Path(output).write_text(table + chr(10), encoding='utf-8')
     entries = [{'key': item.key, 'count': item.count,
-                'cuda_time_total_microseconds': item.cuda_time_total,
+                'device_time_total_microseconds': item.device_time_total,
                 'cpu_time_total_microseconds': item.cpu_time_total}
                for item in prof.key_averages()][:rows]
     return {'table_path': str(output), 'top': entries}
