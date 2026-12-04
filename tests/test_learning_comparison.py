@@ -7,7 +7,7 @@ import pytest
 import torch
 import torch.nn as nn
 
-from scripts.flop_accounting_v2 import V1_D1, V2_D1
+from scripts.flop_accounting_v2 import V1_D1
 from scripts.learning_comparison import (FROZEN, FLOP_MODEL, account_from_logs, arm_cost,
                                           bits_per_byte, build_ar, build_d1, byte_unigram_floor,
                                           check_protocol, check_v2_arms, count_parameters,
