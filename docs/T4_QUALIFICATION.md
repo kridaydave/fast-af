@@ -3,10 +3,18 @@
 This is the exact recipe for turning "dense throughput and process-resume parity
 remain unmeasured" into one bounded session that measures them. The primary
 runtime is **one Colab T4 launched through the Google Colab CLI**; a paired-T4
-run is a documented option with its own command, not the acceptance gate. The
-kit exists on this device; **no GPU job has run it**, so every GPU field stays
-**UNMEASURED** until a real session writes it. Nothing here is a pretraining
-plan and nothing changes a threshold or a training guard.
+run is a documented option with its own command, not the acceptance gate.
+Nothing here is a pretraining plan and nothing changes a threshold or a
+training guard.
+
+The kit has run once, on 2026-12-04. Head `6cfde66574972578115c8533fe1795698352aac1`,
+base `master` `84081bc`. The frozen training-v1 probe bundle is not on this
+device and cannot be rebuilt here (the Stack source is gated and the full
+benchmark suites are required for decontamination), so that run used an
+explicitly **synthetic** fixture: seeded random uint16 ids in [5, 32000),
+context 1024, vocab 32000, 128 train / 32 validation sequences. All its numbers
+are **MEASURED** on that fixture. Real-token throughput, dense two-T4 scaling
+and any model-quality result remain **UNMEASURED**.
 
 ## What one session measures
 
@@ -53,6 +61,37 @@ phase budget**; the controller refuses a phase whose cap no longer fits, and
 both caps are command-line arguments. Checkpoints are deleted after
 verification. The session writes one `run/qualification.json`, per-phase logs,
 and `d1-dense-evidence.zip`.
+
+## Measured record, 2026-12-04
+
+One Google Colab T4 through the Colab CLI, Torch 2.14.1+cu130, CUDA 13.0,
+15,637,086,208 B device memory, synthetic fixture as described above.
+
+| Quantity | MEASURED |
+| --- | ---: |
+| Selected global micro-batch / accumulation | 2 / 32 |
+| Processed input tokens/s | 6,166.56 |
+| Consumed corpus tokens/s | 3,083.28 |
+| Scored targets/s | 1,539.66 |
+| Peak allocated / reserved per device | 8,151,225,344 B / 8,701,083,648 B |
+| Band | above the 6,000 stop, below the 13,000 green band |
+| Resume continuity | PASS: sequences 1–6, 1–4, 4–6; `tokens_seen` 12,288; `optimizer_steps` 6; RNG equal; weight and optimizer max abs error 0.0 |
+| Final exec wall seconds | 363.17 |
+
+The screen OOMed at micro 8 and rejected micro 4 with a two-update peak of
+14,134,778,368 B against the 13,291,523,276 B margin; micro 2 measured
+8,136,921,088 B. A one-update screen had falsely accepted micro 4 at
+13,196,867,584 B, so the screen now runs two updates. Those phase seconds are
+in the raw report: hardware 3.54, micro 8 7.34 (OOM), micro 4 46.27, micro 2
+49.65, resume 84.60, throughput 155.95. The session was one T4 VM held about
+28 minutes across three exec attempts (DERIVED from timestamps); the two
+earlier attempts fixed harness bugs and are not the record. Kaggle quota was
+not touched; Colab usage is separate.
+
+Raw report with hashes and per-phase logs:
+[.verify/d1-two-t4-dense/kit/2026-12-04](../.verify/d1-two-t4-dense/kit/2026-12-04/).
+The record's own `source_commit` is the branch head; the base is `master`
+`84081bc`.
 
 ## Accept and reject thresholds
 
@@ -177,21 +216,34 @@ measured values, the source hashes the notebook printed, and the verdict. The
 CPU dry run lives at [kit-dry-run.json](../.verify/d1-two-t4-dense/kit-dry-run.json);
 it is labelled a logic check and is not CUDA, T4, throughput or resume evidence.
 
-## Fields that stay UNMEASURED until a real session fills them
+## Fields measured on the synthetic fixture, and what remains
 
-Every row is a placeholder; the command reads the notebook's own output, never
-a report or an earlier run.
+These fields were filled by the 2026-12-04 run above and read from its own
+output, never from a report or an earlier run. They stay MEASURED for that
+fixture only.
 
-| Field | Status | Command that fills it |
+| Field | Status | Command that reads it |
 | --- | --- | --- |
-| `selected_micro_batch`, `grad_accum` | **UNMEASURED** | `python -c "import json;print(json.load(open('qualification.json'))['screen']['selection'])"` |
-| per-device peak allocated / reserved bytes | **UNMEASURED** | `python -c "import json;m=json.load(open('qualification.json'))['metrics'];print(m['peak_allocated_bytes_per_device'],m['peak_reserved_bytes_per_device'])"` |
-| processed input tokens/s | **UNMEASURED** | `python -c "import json;print(json.load(open('qualification.json'))['metrics']['processed_input_tokens_per_second'])"` |
-| consumed corpus tokens/s | **UNMEASURED** | same file, `['metrics']['consumed_corpus_tokens_per_second']` |
-| scored targets/s | **UNMEASURED** | same file, `['metrics']['scored_targets_per_second']` |
-| resume verdict, killed boundary, counters, RNG | **UNMEASURED** | `python -c "import json;print(json.load(open('qualification.json'))['resume'])"` |
-| phase wall seconds | **UNMEASURED** | `python -c "import json;print(json.load(open('qualification.json'))['phases'])"` |
-| overall verdict and band | **UNMEASURED** | `python -c "import json;print(json.load(open('qualification.json'))['verdict'])"` |
+| `selected_micro_batch`, `grad_accum` | **MEASURED** (synthetic) | `python -c "import json;print(json.load(open('qualification.json'))['screen']['selection'])"` |
+| per-device peak allocated / reserved bytes | **MEASURED** (synthetic) | `python -c "import json;m=json.load(open('qualification.json'))['metrics'];print(m['peak_allocated_bytes_per_device'],m['peak_reserved_bytes_per_device'])"` |
+| processed input tokens/s | **MEASURED** (synthetic) | `python -c "import json;print(json.load(open('qualification.json'))['metrics']['processed_input_tokens_per_second'])"` |
+| consumed corpus tokens/s | **MEASURED** (synthetic) | same file, `['metrics']['consumed_corpus_tokens_per_second']` |
+| scored targets/s | **MEASURED** (synthetic) | same file, `['metrics']['scored_targets_per_second']` |
+| resume verdict, killed boundary, counters, RNG | **MEASURED** (synthetic) | `python -c "import json;print(json.load(open('qualification.json'))['resume'])"` |
+| phase wall seconds | **MEASURED** | `python -c "import json;print(json.load(open('qualification.json'))['phases'])"` |
+| overall verdict and band | **MEASURED** (synthetic) | `python -c "import json;print(json.load(open('qualification.json'))['verdict'])"` |
+
+The same fields on the frozen training-v1 bundle remain **UNMEASURED**. Fill
+them by placing that bundle at `--bundle` and rerunning the notebook; the
+schema and commands are identical, and a real-token run must rewrite the
+record rather than inherit these synthetic numbers.
+
+Fields that stay **UNMEASURED** even after a fixture pass: real-token
+throughput and scored-target rates, paired-T4 scaling unless `world_size` was 2,
+trained-model quality and coherent conversation, long-run AMP stability beyond
+six resume updates, full-corpus validation latency, checkpoint upload and
+retention, production P0 confidence intervals, and cross-stack bitwise
+determinism.
 
 A `PASS` still leaves **UNMEASURED**: trained-model quality, coherent
 conversation, long-run AMP stability beyond six resume updates, full-corpus
