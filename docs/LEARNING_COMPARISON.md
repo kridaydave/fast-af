@@ -241,9 +241,11 @@ revision before any rerun. No result from an over-budget run is reported.
 (D1 train 96.66 s, AR train 23.86 s, remainder fixture load and evaluation), so the
 three-seed screen projected to about 564 s and the clause fired. `steps` is halved
 to **30**, and the 30-step budget is this revision's frozen sample size: 3 seeds ×
-30 steps × batch 8 × context 128 = **51,200 consumed tokens per arm per seed**
-(307,200 across the screen), 15,360 scored targets for D1 (DERIVED at the measured
-0.496 ratio). The 60-step run is retained in the record as an over-budget probe and
+30 steps × micro-batch 8 × context 128 = **30,720 consumed tokens per arm per
+seed**, 184,320 consumed tokens across the screen. The scored counts are then
+reported from the run, not derived: D1 scored 15,118–15,432 tokens per seed
+(MEASURED, 0.4921–0.5023 of consumed) and AR scored 30,480 per seed (MEASURED,
+consumed minus one token per row). The 60-step run is retained in the record as an over-budget probe and
 contributes no verdict. The FLOP-matched secondary pair is **skipped at v1** for the
 same budget: at 30 steps it would roughly double the session, and it carries no
 decision rule. Its skip is reported, not silently dropped.
