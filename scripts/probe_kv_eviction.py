@@ -126,46 +126,49 @@ def full_width_cache_bytes() -> dict[str, int]:
 def probe() -> dict:
     frozen = source_sha256('probe_kv_eviction.py', 'track_a_probes.py')
     start = time.monotonic()
-    torch.set_grad_enabled(False)
-    model = build_model(SEED, CONTEXT + GREEDY_TOKENS)
-    generator = torch.Generator().manual_seed(SEED + 1)
-    tokens = torch.randint(FIRST_TOKEN, VOCAB_SIZE, (1, CONTEXT), generator=generator)
-    full_logits, full_cache = teacher_forced(model, tokens, evict=False)
-    evicted_logits, _ = teacher_forced(model, tokens, evict=True)
-    noop_logits, _ = teacher_forced(model, tokens, evict=True, window=CONTEXT)
-    parity = top1_parity(full_logits, evicted_logits)
-    # Diagnostics only: the frozen bar above is top-1 parity and nothing else.
-    log_full, log_evicted = full_logits.log_softmax(-1), evicted_logits.log_softmax(-1)
-    kl_nats = float((log_full.exp() * (log_full - log_evicted)).sum(-1).mean())
-    greedy_full = block_greedy(model, tokens, GREEDY_TOKENS, evict=False)
-    greedy_evicted = block_greedy(model, tokens, GREEDY_TOKENS, evict=True)
-    full_bytes, evicted_bytes = attention_cache_bytes(full_cache), attention_cache_bytes(
-        evict_attention_cache(full_cache))
-    return {
-        'id': 'track-a-3-kv-eviction',
-        'status': verdict(parity),
-        'frozen_bar': {'metric': 'top-1 parity on random weights',
-                       'fail_below': FAIL_BELOW_TOP1_PARITY, 'sinks': SINKS, 'window': WINDOW},
-        'measured': {'top1_parity': parity, 'positions': int(full_logits.shape[1]),
-                     'kl_nats_per_position': kl_nats,
-                     'greedy_agreement_diagnostic': float(
-                         (greedy_full == greedy_evicted).float().mean()),
-                     'greedy_tokens': int(greedy_full.shape[1] - tokens.shape[1]),
-                     'cache_bytes_full': full_bytes, 'cache_bytes_evicted': evicted_bytes,
-                     'cache_reduction': 1.0 - evicted_bytes / full_bytes},
-        'instrument_check': {'identical_without_eviction': bool(torch.equal(full_logits, noop_logits)),
-                             'parity_without_eviction': top1_parity(full_logits, noop_logits)},
-        'full_width_derived_fp16_bytes': full_width_cache_bytes(),
-        'config': {**config_dict(CONTEXT + GREEDY_TOKENS), 'seed': SEED, 'batch': 1,
-                   'prompt_positions': CONTEXT, 'greedy_tokens': GREEDY_TOKENS,
-                   'weights': 'random initialization; no checkpoint',
-                   'attention_layers': model.cfg.n_layers // model.cfg.attention_every,
-                   'evicted_layers': 'every attention layer; GDN state retained'},
-        'scope': 'CPU FP32 parity only; no CUDA, T4 throughput or model-quality claim',
-        'elapsed_seconds': round(time.monotonic() - start, 2),
-        'provenance': provenance(torch.device('cpu')),
-        'frozen_source_sha256': frozen,
-    }
+    # No probe needs grad. `with torch.no_grad()` restores the caller's state on
+    # the way out; a bare set_grad_enabled(False) here left grad off for every
+    # test that ran after a probe in the same process.
+    with torch.no_grad():
+        model = build_model(SEED, CONTEXT + GREEDY_TOKENS)
+        generator = torch.Generator().manual_seed(SEED + 1)
+        tokens = torch.randint(FIRST_TOKEN, VOCAB_SIZE, (1, CONTEXT), generator=generator)
+        full_logits, full_cache = teacher_forced(model, tokens, evict=False)
+        evicted_logits, _ = teacher_forced(model, tokens, evict=True)
+        noop_logits, _ = teacher_forced(model, tokens, evict=True, window=CONTEXT)
+        parity = top1_parity(full_logits, evicted_logits)
+        # Diagnostics only: the frozen bar above is top-1 parity and nothing else.
+        log_full, log_evicted = full_logits.log_softmax(-1), evicted_logits.log_softmax(-1)
+        kl_nats = float((log_full.exp() * (log_full - log_evicted)).sum(-1).mean())
+        greedy_full = block_greedy(model, tokens, GREEDY_TOKENS, evict=False)
+        greedy_evicted = block_greedy(model, tokens, GREEDY_TOKENS, evict=True)
+        full_bytes, evicted_bytes = attention_cache_bytes(full_cache), attention_cache_bytes(
+            evict_attention_cache(full_cache))
+        return {
+            'id': 'track-a-3-kv-eviction',
+            'status': verdict(parity),
+            'frozen_bar': {'metric': 'top-1 parity on random weights',
+                           'fail_below': FAIL_BELOW_TOP1_PARITY, 'sinks': SINKS, 'window': WINDOW},
+            'measured': {'top1_parity': parity, 'positions': int(full_logits.shape[1]),
+                         'kl_nats_per_position': kl_nats,
+                         'greedy_agreement_diagnostic': float(
+                             (greedy_full == greedy_evicted).float().mean()),
+                         'greedy_tokens': int(greedy_full.shape[1] - tokens.shape[1]),
+                         'cache_bytes_full': full_bytes, 'cache_bytes_evicted': evicted_bytes,
+                         'cache_reduction': 1.0 - evicted_bytes / full_bytes},
+            'instrument_check': {'identical_without_eviction': bool(torch.equal(full_logits, noop_logits)),
+                                 'parity_without_eviction': top1_parity(full_logits, noop_logits)},
+            'full_width_derived_fp16_bytes': full_width_cache_bytes(),
+            'config': {**config_dict(CONTEXT + GREEDY_TOKENS), 'seed': SEED, 'batch': 1,
+                       'prompt_positions': CONTEXT, 'greedy_tokens': GREEDY_TOKENS,
+                       'weights': 'random initialization; no checkpoint',
+                       'attention_layers': model.cfg.n_layers // model.cfg.attention_every,
+                       'evicted_layers': 'every attention layer; GDN state retained'},
+            'scope': 'CPU FP32 parity only; no CUDA, T4 throughput or model-quality claim',
+            'elapsed_seconds': round(time.monotonic() - start, 2),
+            'provenance': provenance(torch.device('cpu')),
+            'frozen_source_sha256': frozen,
+        }
 
 
 def main(argv: list[str] | None = None) -> int:

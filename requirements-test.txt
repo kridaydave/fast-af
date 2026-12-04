@@ -1,0 +1,5 @@
+# Test-side dependencies. torch comes from a CPU or CUDA wheel and the data stack
+# from requirements-data.txt; safetensors is imported by the smoldlm test modules,
+# is in no other file, and a suite count that depends on an install nobody can
+# reproduce is not a count. pytest is still unpinned here.
+safetensors==0.8.0
