@@ -6,10 +6,11 @@ import re
 import torch
 
 from experiments.d1_two_t4.package import NOTEBOOK, package
-from experiments.d1_two_t4.qualify import (continuity, rng_state_equal, select_micro,
+from experiments.d1_two_t4.qualify import (RECORD_PROCESSED_TOKENS_PER_SECOND, continuity,
+                                           rng_state_equal, select_micro, summarize_candidate,
                                            summarize_windows)
 from scripts.prepare_corpus import filehash, write_manifest
-from scripts.train_diffusion import SPECIAL_IDS
+from scripts.train_diffusion import SPECIAL_IDS, ShardLoader, TrainConfig, stage_update
 
 
 def fake_bundle(root):
@@ -189,3 +190,54 @@ def test_short_session_gate_uses_wall_pooling_and_reports_both_rates():
     long = summarize_windows(windows, wall_seconds=3600.0)
     assert long['pooling'] == 'timed_windows' and long['duration'] == 'long'
     assert long['band'] == 'ABOVE_STOP_BELOW_GREEN_BAND'
+
+
+def test_staging_moves_the_same_ids_and_masks(tmp_path):
+    """`fast` staging is the same draw, not a different one: one synchronize fewer."""
+    from experiments.d1_two_t4.synthetic_bundle import build
+    bundle = tmp_path / 'fixture'
+    build(bundle, train_sequences=2, validation_sequences=1)
+    cfg = TrainConfig(bundle=str(bundle), out='unused', profile='d1', mask_mode='blockwise',
+                      d1_supervision='all-blocks', device='cpu', batch_size=1, grad_accum=2,
+                      steps=1, warmup=0)
+    runs = {}
+    for staging in ('guarded', 'fast'):
+        loader = ShardLoader(bundle, 'train', 1, 17, True, vocab=32000)
+        generator = torch.Generator().manual_seed(1001)
+        runs[staging] = stage_update(cfg, loader, generator, staging=staging, device='cpu')
+    guarded, fast = runs['guarded'], runs['fast']
+    assert (guarded.consumed, guarded.processed, guarded.scored) == \
+           (fast.consumed, fast.processed, fast.scored)
+    assert len(guarded.micro) == len(fast.micro) == 2
+    for left, right in zip(guarded.micro, fast.micro):
+        for index in range(3):
+            assert torch.equal(left[index], right[index])
+        assert left[3] == right[3]
+    assert set(guarded.segments) == set(fast.segments) == {'ids', 'mask', 'count'}
+    assert guarded.stage_seconds >= 0.0 and fast.stage_seconds >= 0.0
+
+
+def test_candidate_summary_reports_both_poolings_band_and_deltas():
+    windows = [{'window': index, 'seconds': seconds, 'gpu_seconds': seconds,
+                'consumed': 131072, 'processed': 262144, 'scored': 65557, 'skipped': 0,
+                'peak_allocated_per_rank': 10, 'peak_reserved_per_rank': 20,
+                'updates': [{'seconds': seconds / 2, 'stage_seconds': 5.0,
+                             'compute_seconds': seconds / 2 - 5.5, 'step_seconds': 0.5,
+                             'stage_segments': {'ids': 1.0, 'mask': 3.0, 'count': 1.0}}
+                            for _ in range(2)]}
+               for index, seconds in enumerate((43.28, 42.74, 42.78))]
+    benchmark = {'windows': windows, 'wall_seconds': 152.06, 'warmup_seconds': 23.26}
+    spec = {'name': 'guard', 'staging': 'guarded', 'allocator': None}
+    row = summarize_candidate(spec, benchmark, total_memory=15_637_086_208)
+    assert row['processed_input_tokens_per_second_pooling'] == 'wall_seconds'
+    assert row['band'] == 'BELOW_STOP_THRESHOLD' and row['clears_stop'] is False
+    assert abs(row['processed_input_tokens_per_second']
+               - 786432 / 152.06) < 1e-6
+    assert abs(row['delta_vs_record'] - (786432 / 152.06 - RECORD_PROCESSED_TOKENS_PER_SECOND)) < 1e-6
+    assert 'delta_vs_baseline' not in row
+    assert len(row['updates']) == 6 and row['updates'][0]['window'] == 0
+    assert row['updates'][0]['stage_segments'] == {'ids': 1.0, 'mask': 3.0, 'count': 1.0}
+    assert row['peak_margin_ok'] is True and row['numerics'].startswith('bit-identical')
+    faster = summarize_candidate(spec, benchmark, total_memory=15_637_086_208,
+                                 baseline=4000.0)
+    assert abs(faster['delta_vs_baseline'] - (786432 / 152.06 - 4000.0)) < 1e-6

@@ -52,6 +52,23 @@ MEMORY_MARGIN = 0.85
 LONG_SESSION_SECONDS = 1800.0
 GATE_RULE = ('aggregate over wall_seconds below 1800 s; at or above 1800 s the steady-window mean is the gate and its untimed overhead is stated')
 JOB_CAP_SECONDS = 1100.0
+# The gate's measured record (docs/T4_QUALIFICATION.md, 2026-12-04, one Colab T4,
+# synthetic fixture): the number every candidate reports its delta against. It is
+# that record's own value and is never recomputed, replaced or re-baselined here.
+RECORD_PROCESSED_TOKENS_PER_SECOND = 5171.927727988421
+# Pure-overhead candidates, in measurement order, each timed by the frozen recipe
+# in its own process: the shipped guarded staging reproduces the record, `fast`
+# is the same ids, masks and counts with fewer host synchronizes, `alloc` is the
+# guarded path under the expandable-segments allocator. None changes the model,
+# objective, corpus, tokenizer, global batch or micro-batch.
+THROUGHPUT_CANDIDATES = (
+    {'name': 'guard', 'staging': 'guarded', 'allocator': None, 'profile': True},
+    {'name': 'fast', 'staging': 'fast', 'allocator': None, 'profile': False},
+    {'name': 'alloc', 'staging': 'guarded', 'allocator': 'expandable_segments:True',
+     'profile': False})
+# The gate verdict stays on the shipped training path until a candidate is
+# measured and promoted; every candidate still reports its own verdict.
+DEFAULT_CANDIDATE = 'guard'
 PHASE_CAPS = {'hardware': 60, 'screen': 100, 'resume': 480, 'throughput': 300}
 RESUME_STEPS, RESUME_WARMUP, RESUME_KILL_AFTER, RESUME_CHECKPOINT_EVERY = 6, 2, 4, 3
 SCREEN_UPDATES = 2
@@ -356,7 +373,8 @@ def screen(bundle, out, micro, backend, world_size):
             d.close()
 
 
-def phase(out, phases, name, argv, cap, started, required=True, job_cap=JOB_CAP_SECONDS):
+def phase(out, phases, name, argv, cap, started, required=True, job_cap=JOB_CAP_SECONDS,
+          extra_env=None):
     """Run one bounded child, retaining its full log even when killed."""
     remaining = job_cap - (time.monotonic() - started)
     if remaining < cap:
@@ -366,7 +384,8 @@ def phase(out, phases, name, argv, cap, started, required=True, job_cap=JOB_CAP_
         print(json.dumps(row), flush=True)
         return 125
     begin = time.monotonic()
-    env = dict(os.environ, CUBLAS_WORKSPACE_CONFIG=':4096:8', OMP_NUM_THREADS='1')
+    env = dict(os.environ, CUBLAS_WORKSPACE_CONFIG=':4096:8', OMP_NUM_THREADS='1',
+               **(extra_env or {}))
     with (out/f'{name}.log').open('w') as log:
         child = subprocess.Popen([sys.executable, '-u', *argv], stdout=log,
                                  stderr=subprocess.STDOUT, cwd=SOURCE,
@@ -500,6 +519,88 @@ def resume_phase(out, bundle, backend, micro, grad_accum, world_size, started):
     return report
 
 
+def candidate_attribution(windows):
+    """Per-update stage, compute and step seconds, straight from the timed rows."""
+    rows = []
+    for window in windows:
+        for index, update in enumerate(window.get('updates', [])):
+            rows.append({'window': window['window'], 'update': index + 1,
+                         'seconds': update.get('seconds'),
+                         'stage_seconds': update.get('stage_seconds'),
+                         'compute_seconds': update.get('compute_seconds'),
+                         'step_seconds': update.get('step_seconds'),
+                         'stage_segments': update.get('stage_segments')})
+    return rows
+
+
+def summarize_candidate(spec, benchmark, total_memory, baseline=None):
+    """One candidate's both poolings, its gate band and its deltas, nothing new."""
+    summary = summarize_windows(benchmark['windows'], benchmark.get('wall_seconds'),
+                                benchmark.get('warmup_seconds'))
+    gate = summary['processed_tokens_per_second']
+    row = {'name': spec['name'], 'staging': spec['staging'], 'allocator': spec['allocator'],
+           'status': 'PASS',
+           'numerics': ('bit-identical: the same ids, masks, counts and arithmetic'
+                        if spec['allocator'] is None
+                        else 'bit-identical arithmetic under a different allocator'),
+           'processed_input_tokens_per_second': gate,
+           'processed_input_tokens_per_second_pooling': summary['pooling'],
+           'processed_input_tokens_per_second_steady_windows':
+               summary['steady_windows']['processed_tokens_per_second'],
+           'processed_input_tokens_per_second_wall':
+               (summary['wall']['processed_tokens_per_second'] if summary['wall'] else None),
+           'band': summary['band'], 'bands': summary['bands'],
+           'clears_stop': gate >= STOP_PROCESSED_TOKENS_PER_SECOND,
+           'delta_vs_record': gate - RECORD_PROCESSED_TOKENS_PER_SECOND,
+           'warmup_seconds': summary['warmup_seconds'],
+           'timed_seconds': summary['timed_seconds'],
+           'untimed_seconds': summary['untimed_seconds'],
+           'peak_allocated_bytes_per_device': summary['peak_allocated_bytes'],
+           'peak_reserved_bytes_per_device': summary['peak_reserved_bytes'],
+           'peak_margin_ok': summary['peak_allocated_bytes'] < MEMORY_MARGIN * total_memory,
+           'updates': candidate_attribution(benchmark['windows']),
+           'throughput': summary}
+    if baseline is not None:
+        row['delta_vs_baseline'] = gate - baseline
+    return row
+
+
+def measure_candidates(out, phases, bundle, micro, backend, world_size, started, job_cap,
+                       total_memory):
+    """Time each pure-overhead candidate with the frozen recipe, in its own process."""
+    candidates, baseline = [], None
+    for spec in THROUGHPUT_CANDIDATES:
+        path = out/f"throughput-{spec['name']}.json"
+        path.unlink(missing_ok=True)
+        profile = out/f"profile-{spec['name']}.txt" if spec['profile'] else None
+        argv = child(SOURCE/'scripts'/'benchmark_d1_parallel.py', '--bundle', str(bundle),
+                     '--out', str(path), '--world-size', str(world_size),
+                     '--micro', str(micro), '--backend', backend, '--fused',
+                     '--supervision', 'all-blocks', '--warmup', '1', '--windows', '3',
+                     '--window-updates', '2', '--staging', spec['staging'],
+                     '--wall-cap', str(PHASE_CAPS['throughput'] - 30), world_size=world_size)
+        if profile is not None:
+            argv += ['--profile', str(profile)]
+        code = phase(out, phases, f"throughput-{spec['name']}", argv,
+                     PHASE_CAPS['throughput'], started, required=False, job_cap=job_cap,
+                     extra_env=({'PYTORCH_CUDA_ALLOC_CONF': spec['allocator']}
+                                if spec['allocator'] else None))
+        if code != 0 or not path.exists():
+            candidates.append({'name': spec['name'], 'staging': spec['staging'],
+                               'allocator': spec['allocator'],
+                               'status': 'NOT_TRIED_BUDGET' if code == 125 else 'FAIL',
+                               'exit_code': code})
+            continue
+        row = summarize_candidate(spec, json.loads(path.read_text()), total_memory, baseline)
+        if profile is not None and profile.exists():
+            row['profile_path'] = profile.name
+        if spec['name'] == 'guard':
+            baseline = row['processed_input_tokens_per_second']
+        candidates.append(row)
+        (out/'candidates.json').write_text(json.dumps(candidates, indent=2) + '\n')
+    return candidates
+
+
 def run(bundle, out, world_size=1, backend=None, job_cap=JOB_CAP_SECONDS,
         attempt_cap=1200):
     out = Path(out)
@@ -599,20 +700,14 @@ def run(bundle, out, world_size=1, backend=None, job_cap=JOB_CAP_SECONDS,
         phases.append({'phase': 'resume', 'status': 'PASS',
                        'seconds': sum(run['seconds'] for run in resume['runs'].values())})
         result['resume'] = resume
-        phase(out, phases, 'throughput', child(
-            SOURCE/'scripts'/'benchmark_d1_parallel.py', '--bundle', str(bundle),
-            '--out', str(out/'throughput.json'), '--world-size', str(world_size),
-            '--micro', str(micro), '--backend', backend, '--fused', '--supervision',
-            'all-blocks', '--warmup', '1', '--windows', '3', '--window-updates', '2',
-            '--wall-cap', str(PHASE_CAPS['throughput'] - 30), world_size=world_size),
-            PHASE_CAPS['throughput'], started, job_cap=job_cap)
-        benchmark = json.loads((out/'throughput.json').read_text())
-        throughput = summarize_windows(benchmark['windows'],
-                                       benchmark.get('wall_seconds'),
-                                       benchmark.get('warmup_seconds'))
-        throughput['updates_per_window'] = 2
-        throughput['peak_margin_ok'] = (throughput['peak_allocated_bytes']
-                                        < MEMORY_MARGIN * total_memory)
+        candidates = measure_candidates(out, phases, bundle, micro, backend, world_size,
+                                         started, job_cap, total_memory)
+        result['candidates'] = candidates
+        chosen = next((row for row in candidates if row['name'] == DEFAULT_CANDIDATE), None)
+        if chosen is None or chosen.get('status') != 'PASS':
+            reason = (chosen or {}).get('status', 'NOT_RUN')
+            raise RuntimeError(f'the default candidate {DEFAULT_CANDIDATE} did not measure: {reason}')
+        throughput = chosen['throughput']
         if not throughput['peak_margin_ok']:
             raise RuntimeError('throughput peak allocation exceeds the 85% device-memory margin')
         result['throughput'] = throughput

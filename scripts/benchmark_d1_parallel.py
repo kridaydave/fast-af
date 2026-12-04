@@ -20,27 +20,30 @@ if not __package__:
 from scripts.distributed_training import DistributedTraining
 from scripts.train_diffusion import (TrainConfig, ShardLoader, block_diffusion_mask, all_blocks_diffusion_mask,
     build_model, build_optimizer, model_masked_loss, optimizer_step, load_manifest, bundle_vocab, bundle_provenance,
-    d1_training_execution)
+    d1_training_execution, stage_update)
 
 
 def run(bundle, output, world_size=1, micro=8, backend='chunk', fused=False, mode='uniform',
-        warmup=4, window_updates=4, windows=3, wall_cap=600, supervision='frontier'):
+        warmup=4, window_updates=4, windows=3, wall_cap=600, supervision='frontier',
+        staging='guarded', profile=None):
     if (world_size not in (1, 2) or micro not in (1, 2, 4, 8, 16) or 64 % micro or micro % world_size
             or not 1 <= warmup <= 4 or not 1 <= windows <= 3 or not 1 <= window_updates <= 8
             or warmup + windows * window_updates > 32 or not 0 < wall_cap <= 600
             or mode not in ('uniform', 'full') or supervision not in ('frontier', 'all-blocks')
-            or supervision == 'all-blocks' and mode != 'uniform'):
+            or supervision == 'all-blocks' and mode != 'uniform'
+            or staging not in ('guarded', 'fast')):
         raise ValueError('invalid bounded probe settings')
     with d1_training_execution(supervision, 'cuda'):
         d = DistributedTraining(world_size, 'cuda')
         try:
             return measure(d, bundle, output, micro, backend, fused, mode, warmup,
-                           window_updates, windows, wall_cap, supervision)
+                           window_updates, windows, wall_cap, supervision, staging, profile)
         finally:
             d.close()
 
 
-def measure(d, bundle, output, micro, backend, fused, mode, warmup, window_updates, windows, wall_cap, supervision):
+def measure(d, bundle, output, micro, backend, fused, mode, warmup, window_updates, windows, wall_cap,
+            supervision, staging='guarded', profile=None):
     device = d.device
     manifest = load_manifest(bundle, verify_hashes=True)
     if manifest['seq_len'] != 1024 or bundle_vocab(bundle) != 32000:
@@ -54,7 +57,7 @@ def measure(d, bundle, output, micro, backend, fused, mode, warmup, window_updat
     torch.cuda.manual_seed_all(73)
     cfg = TrainConfig(bundle=str(bundle), out='unused', profile='d1', mask_mode='blockwise',
                       gdn_backend=backend, fused_optimizer=fused, world_size=d.world_size,
-                      d1_supervision=supervision,
+                      d1_supervision=supervision, staging=staging,
                       device='cuda', amp=True, amp_init_scale=8, batch_size=micro, grad_accum=64 // micro)
     model = build_model(cfg, 32000, 1024).to(device).train()
     parallel = d.wrap(model)
@@ -67,6 +70,7 @@ def measure(d, bundle, output, micro, backend, fused, mode, warmup, window_updat
               'torch': torch.__version__, 'cuda': torch.version.cuda, 'params': sum(p.numel() for p in model.parameters()),
               'context': 1024, 'global_batch': 64, 'global_micro': micro, 'per_gpu_micro': micro // d.world_size,
               'backend': backend, 'fused_optimizer': fused, 'mode': mode, 'supervision': supervision,
+              'staging': staging,
               'deterministic_algorithms': torch.are_deterministic_algorithms_enabled(),
               'precision': 'fp16 autocast; fp32 state/solve/optimizer',
               'validation_included': False, 'checkpoint_included': False,
@@ -77,20 +81,12 @@ def measure(d, bundle, output, micro, backend, fused, mode, warmup, window_updat
     def update():
         if time.monotonic() - started >= wall_cap:
             raise TimeoutError('bounded probe wall cap reached')
-        staged = []
-        consumed = processed = scored = 0
-        for _ in range(cfg.grad_accum):
-            target = next(loader).to(device)
-            if supervision == 'all-blocks':
-                inputs, mask = all_blocks_diffusion_mask(target, 32, generator=generator)
-            else:
-                inputs, mask = block_diffusion_mask(target, 32, generator=generator,
-                                                     frontier=31 if mode == 'full' else None)
-            count = int(mask.sum())
-            if not count:
-                raise ValueError('empty global loss mask')
-            staged.append((inputs, target[:, :inputs.shape[1]], mask, count))
-            consumed += target.numel(); processed += inputs.numel() * (2 if supervision == 'all-blocks' else 1); scored += count
+        begin = time.monotonic()
+        staged_update = stage_update(cfg, loader, generator, staging=staging, device=device)
+        staged = staged_update.micro
+        consumed, processed, scored = (staged_update.consumed, staged_update.processed,
+                                       staged_update.scored)
+        staged_at = time.monotonic()
         optimizer.zero_grad(set_to_none=True)
         loss_sum = torch.zeros((), device=device)
         for index, (inputs, target, mask, count) in enumerate(staged):
@@ -109,10 +105,17 @@ def measure(d, bundle, output, micro, backend, fused, mode, warmup, window_updat
                     raise FloatingPointError('nonfinite probe loss')
                 scaler.scale(weighted).backward()
                 loss_sum += summed.detach()
+        computed_at = time.monotonic()
         norm, skipped = optimizer_step(model, optimizer, scheduler, scaler, 1.0)
         loss = d.loss_sum(loss_sum) / scored
+        ended = time.monotonic()
         return {'consumed': consumed, 'processed': processed, 'scored': scored,
-                'skipped': int(skipped), 'masked_ce': loss, 'grad_norm': norm}
+                'skipped': int(skipped), 'masked_ce': loss, 'grad_norm': norm,
+                'seconds': ended - begin,
+                'stage_seconds': staged_update.stage_seconds,
+                'compute_seconds': computed_at - staged_at,
+                'step_seconds': ended - computed_at,
+                'stage_segments': dict(staged_update.segments)}
     warm_begin = time.monotonic()
     warm = [update() for _ in range(warmup)]
     torch.cuda.synchronize(device)
@@ -148,9 +151,39 @@ def measure(d, bundle, output, micro, backend, fused, mode, warmup, window_updat
                                      'timed_seconds': timed_seconds,
                                      'other_untimed_seconds': wall_seconds - warmup_seconds - timed_seconds},
                   final_scale=scaler.get_scale())
+    if profile is not None and d.rank == 0:
+        # After the windows: the profile never warms or times the record.
+        result['profile'] = profile_update(d, model, parallel, cfg, loader, generator,
+                                           device, profile)
     if d.rank == 0:
         Path(output).write_text(json.dumps(result, indent=2) + '\n')
     return result
+
+
+def profile_update(d, model, parallel, cfg, loader, generator, device, output, rows=25):
+    """One update under the Torch profiler: where the steady-state GPU time goes.
+
+    This update runs after the timed windows, so it never warms the measurement
+    and it writes its own table rather than a throughput number.
+    """
+    from torch.profiler import ProfilerActivity, profile
+    with profile(activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA],
+                 profile_memory=False, record_shapes=False) as prof:
+        staged = stage_update(cfg, loader, generator, staging=cfg.staging, device=device)
+        for index, (inputs, targets, mask, count) in enumerate(staged.micro):
+            with d.sync_context(parallel, index == len(staged.micro) - 1):
+                with torch.autocast('cuda', dtype=torch.float16):
+                    loss = model_masked_loss(model, inputs, targets, mask,
+                                              clean_inputs=targets if cfg.d1_supervision == 'all-blocks' else None)
+                (loss.float() * count / staged.scored).backward()
+        torch.cuda.synchronize(device)
+    table = prof.key_averages().table(sort_by='cuda_time_total', row_limit=rows)
+    Path(output).write_text(table + chr(10), encoding='utf-8')
+    entries = [{'key': item.key, 'count': item.count,
+                'cuda_time_total_microseconds': item.cuda_time_total,
+                'cpu_time_total_microseconds': item.cpu_time_total}
+               for item in prof.key_averages()][:rows]
+    return {'table_path': str(output), 'top': entries}
 
 
 def main():
@@ -167,9 +200,12 @@ def main():
     p.add_argument('--window-updates', type=int, default=4)
     p.add_argument('--windows', type=int, default=3)
     p.add_argument('--wall-cap', type=float, default=600)
+    p.add_argument('--staging', choices=('guarded', 'fast'), default='guarded')
+    p.add_argument('--profile', type=Path)
     a = p.parse_args()
     run(a.bundle, a.out, a.world_size, a.micro, a.backend, a.fused, a.mode,
-        a.warmup, a.window_updates, a.windows, a.wall_cap, a.supervision)
+        a.warmup, a.window_updates, a.windows, a.wall_cap, a.supervision,
+        a.staging, a.profile)
 
 
 if __name__ == '__main__':
