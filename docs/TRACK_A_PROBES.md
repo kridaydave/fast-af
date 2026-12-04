@@ -95,17 +95,37 @@ checkpoint before anyone claims what it is there.
 
 ## Environment
 
-The device had Python 3.14.8, uv, and no torch. Setup, recorded verbatim:
+The device had Python 3.14.8, uv 0.13.12, and no torch. Setup, recorded verbatim
+and in order, with the versions it left behind:
 
 ```bash
-uv venv --python 3.14 .venv
+uv venv --python 3.14 .venv                                        # CPython 3.14.8
 uv pip install --python .venv/bin/python --index-url https://download.pytorch.org/whl/cpu torch
-uv pip install --python .venv/bin/python numpy pytest pyyaml
+                                                                  # torch 2.15.0+cpu
+uv pip install --python .venv/bin/python pytest pyyaml            # pytest 9.2.0, pyyaml 6.0.4
+uv pip install --python .venv/bin/python numpy                    # numpy 2.5.5, then pinned back by the next line
+uv pip install --python .venv/bin/python -r requirements-data.txt  # numpy 2.5.4, tokenizers 0.23.3, datasets 5.1.0,
+                                                                  # huggingface-hub 2.2.0, pyarrow 26.0.0
+uv pip install --python .venv/bin/python safetensors==0.8.0       # NOT in any requirements file; see below
 ```
 
-That installed torch 2.15.0+cpu; `torch.cuda.is_available()` is False, so the
-probes ran CPU only. The probes record the torch version, thread count, device and
-source hashes in their JSON so a rerun on another stack is comparable.
+`torch.cuda.is_available()` is False, so the probes ran CPU only. The probes
+record the torch version, thread count, device and source hashes in their JSON so
+a rerun on another stack is comparable.
+
+Two environment facts that decide whether a count is comparable at all, both of
+which produced failures in this venv that had nothing to do with the code:
+
+- **`tokenizers` and `safetensors` missing.** Without `tokenizers`,
+  `tests/test_train_diffusion.py` alone reports 39 failures, all
+  `ModuleNotFoundError: No module named 'tokenizers'`. Without `safetensors`, two
+  test modules fail at import and the session reports 9. Neither is a grad-mode
+  failure, and neither count belongs beside a suite result.
+- **`safetensors==0.8.0` is an unpinned addition.** No requirements file lists it;
+  the smoldlm test modules import it. It is pinned here, in the version the green
+  used, because a suite result that depends on an undocumented install is not a
+  result anyone can reproduce. It belongs in a test requirements file if the suite
+  keeps needing it — that is a separate decision from this probe record.
 
 ## Reproducing
 
