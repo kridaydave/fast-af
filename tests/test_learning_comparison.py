@@ -10,7 +10,8 @@ import torch.nn as nn
 from scripts.flop_accounting_v2 import V1_D1
 from scripts.learning_comparison import (FROZEN, FLOP_MODEL, account_from_logs, arm_cost,
                                           bits_per_byte, build_ar, build_d1, byte_unigram_floor,
-                                          check_protocol, check_v2_arms, count_parameters,
+                                          check_protocol, check_v2_arms, check_v2_corpus,
+                                          count_parameters,
                                           estimated_flops, evaluate, flop_fields, flop_ratio,
                                           held_out_units, main, match_ar_width,
                                           materialize_batches, resolve_frozen, scored_mask,
@@ -352,6 +353,50 @@ def test_v2_refuses_a_config_the_pins_do_not_hold():
     assert (halved['d1_updates'], halved['ar_steps']) == (190, 299)
     assert halved['budget_revision'] == 'v2.1'
     assert check_v2_arms(frozen, d1_params, ar_hidden, ar_params)['budget_revision'] == 'v2'
+
+
+def test_v2_corpus_pin_holds_the_requirement_and_the_builder_agrees():
+    """The budgets are spent against 77,941,965 unique tokens, not a 100M bundle."""
+    from scripts.build_training_mix import WEIGHTS
+    v2 = FROZEN['v2']
+    checks = check_v2_corpus(v2, v2['updates']['d1'], v2['updates']['ar'])
+    assert dict(WEIGHTS) == v2['mixture']['weights'] == {'web': 7, 'math': 3}
+    assert sum(WEIGHTS.values()) == 10
+    assert checks['mixture_weights'] == {'web': 7, 'math': 3}
+    # The AR arm's own budget binds: it consumes more unique tokens for the same FLOPs.
+    assert checks['d1_processed_tokens'] == 6_225_920
+    assert checks['required_unique_tokens'] == checks['ar_processed_tokens'] == 9_797_632
+    assert checks['unique_train_tokens'] == 77_941_965
+    assert checks['required_fraction_of_unique_train'] < 0.13
+    assert checks['train_cycles'] == 957
+    assert checks['train_budget_tokens'] >= checks['required_unique_tokens']
+    assert checks['validation_cycles'] == 24 and checks['epochs'] == 0
+    assert checks['mixable_tokens'] > checks['train_budget_tokens']
+
+
+def test_v2_corpus_refuses_a_step_budget_the_record_does_not_hold():
+    v2 = FROZEN['v2']
+    for d1_updates, ar_updates in ((381, 599), (380, 597), (190, 299)):
+        with pytest.raises(ValueError, match='v2 corpus drift'):
+            check_v2_corpus(v2, d1_updates, ar_updates)
+
+
+def test_v2_corpus_refuses_a_corpus_that_cannot_hold_one_seed(monkeypatch):
+    corpus = FROZEN['v2']['corpus']
+    for bucket, tokens in (('web', 5_000_000), ('math', 3_000_000)):
+        monkeypatch.setitem(corpus['unique_tokens']['train'], bucket, tokens)
+    monkeypatch.setitem(corpus, 'required_fraction_of_unique_train', 9_797_632 / 8_000_000)
+    monkeypatch.setitem(corpus, 'mixable_cycles', 697)
+    with pytest.raises(ValueError, match='would repeat tokens'):
+        check_v2_corpus(FROZEN['v2'], 380, 598)
+
+
+def test_v2_corpus_refuses_a_mixture_the_builder_does_not_mix(monkeypatch):
+    from scripts import build_training_mix
+    monkeypatch.setattr(build_training_mix, 'WEIGHTS',
+                        {'code': 10, 'web': 7, 'math': 3})
+    with pytest.raises(ValueError, match='mixture drifted'):
+        check_v2_corpus(FROZEN['v2'], 380, 598)
 
 
 def test_v2_refuses_a_step_matched_arm_before_it_trains(tmp_path):

@@ -336,7 +336,7 @@ def test_protocol_records_every_frozen_input():
 def _tiny_bundle(tmp_path):
     import json as _json
 
-    from scripts.build_training_mix import build
+    from scripts.build_training_mix import V1_WEIGHTS, build
     from scripts.prepare_corpus import filehash, write_manifest
     from scripts.train_tokenizer import train as train_tokenizer
 
@@ -359,7 +359,7 @@ def _tiny_bundle(tmp_path):
                     prepared=data / "manifest.json")
     out = tmp_path / "bundle"
     build(data, tokens, out, train_tokens=2560, validation_tokens=2560, seq_len=128,
-          shard_sequences=8)
+          shard_sequences=8, weights=V1_WEIGHTS)
     return out
 
 
