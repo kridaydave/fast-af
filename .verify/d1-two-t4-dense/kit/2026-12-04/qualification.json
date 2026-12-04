@@ -1,6 +1,6 @@
 {
   "schema": "d1-dense-qualification/v1",
-  "status": "PASS",
+  "status": "REJECT_BELOW_STOP_THRESHOLD",
   "scope": "bounded dense D1 GPU qualification; no pretraining",
   "runtime": "Colab T4 (primary) or paired T4 option",
   "labels": {
@@ -26,7 +26,7 @@
   },
   "source_sha256": {
     "scripts/audit_training_data.py": "6f9de8cde2a75d7e97080411f60dd8ea3e9b8dd767a77d59a70259e4d7f8a8d7",
-    "scripts/benchmark_d1_parallel.py": "0c37859c74117e05759c95c9e3db0e6e03b5a122aa4aa3347ba2add75d6cc0d3",
+    "scripts/benchmark_d1_parallel.py": "51d0ef4eb6a5a68dfb28410420131f543e23e0c86b5c989da821e8561472ed39",
     "scripts/build_probe_bundle.py": "6fa740469202249107f639fcc84338ccd6e7d294d543ba19aa4400af85ce7076",
     "scripts/build_training_mix.py": "300e595d3cde3cfd8fef56cc13eb9e28fd0554f152ad50339bcb3ae037938540",
     "scripts/check_d1_cache_long.py": "3cee313824468010e38d127d2e1e7d69f83c91b5e8f43a06ff6772447933f416",
@@ -54,7 +54,7 @@
     "experiments/d1_two_t4/__init__.py": "5cbc231c6edccf4563ac81e1dc74628ce66ae84cb335a399dbeadf7a4c77efbd",
     "experiments/d1_two_t4/dry_run.py": "95706e76192de1af1884b9f352717098253df2a7f57d025290b60f647a00b124",
     "experiments/d1_two_t4/package.py": "f438088c5ed9ae62375223ab8701a121565dfc360f92e671ed120249bef99060",
-    "experiments/d1_two_t4/qualify.py": "156e50e82e43e2cad1090b9f66effd607d6f6872f7cd031295068284c0b4e02f",
+    "experiments/d1_two_t4/qualify.py": "83a55b67556cc320d4fbce12ee6eb8529cd68d96063804689a952c34ea614420",
     "experiments/d1_two_t4/synthetic_bundle.py": "bc67992993db92e9b49a9b952598be3f1ec97e72e311bb304582ea99d4f4f8bd"
   },
   "bundle": {
@@ -105,46 +105,46 @@
       "phase": "hardware",
       "status": "PASS",
       "exit_code": 0,
-      "seconds": 3.537713450999945,
+      "seconds": 3.623873986999996,
       "external_phase_cap_seconds": 60
     },
     {
       "phase": "screen-micro08",
       "status": "FAIL",
       "exit_code": 1,
-      "seconds": 7.337146200999996,
+      "seconds": 14.37304263499999,
       "external_phase_cap_seconds": 100
     },
     {
       "phase": "screen-micro04",
       "status": "PASS",
       "exit_code": 0,
-      "seconds": 46.27421815299999,
+      "seconds": 47.243580963,
       "external_phase_cap_seconds": 100
     },
     {
       "phase": "screen-micro02",
       "status": "PASS",
       "exit_code": 0,
-      "seconds": 49.64887473299996,
+      "seconds": 50.051747718,
       "external_phase_cap_seconds": 100
     },
     {
       "phase": "resume",
       "status": "PASS",
-      "seconds": 84.5996468039998
+      "seconds": 85.14498491799998
     },
     {
       "phase": "throughput",
       "status": "PASS",
       "exit_code": 0,
-      "seconds": 155.9500466259999,
+      "seconds": 157.80696870499997,
       "external_phase_cap_seconds": 300
     }
   ],
   "git_commit": null,
   "host": {
-    "hostname": "730f7db0915e",
+    "hostname": "335147e96307",
     "machine": "Linux-6.6.159+-x86_64-with-glibc2.39",
     "cpu_count": 2,
     "python": "3.13.16"
@@ -152,10 +152,10 @@
   "session": {
     "provider": "Google Colab via the Colab CLI",
     "accelerator": "T4",
-    "recorded_utc": "2026-12-04T09:06:36.363026+00:00"
+    "recorded_utc": "2026-12-04T09:17:25.154167+00:00"
   },
-  "source_commit": "6cfde66574972578115c8533fe1795698352aac1",
-  "embedded_sha256": "e55d1a7a43afd010758e638b6f98d5a6486c5f0fc48b7184f20cdf3c44dd5671",
+  "source_commit": "8cae768f845fedadb2f8bf278f9c3769ad61db2f",
+  "embedded_sha256": "e1e0e84562f45f5e1909fa94a87cf9357f0fb4a904da17bbd9434feff8763822",
   "hardware": {
     "torch": "2.14.1+cu130",
     "cuda": "13.0",
@@ -169,7 +169,7 @@
         "total_memory": 15637086208
       }
     ],
-    "nvidia_smi": "Fri Dec  4 09:06:41 2026       \n+-----------------------------------------------------------------------------------------+\n| NVIDIA-SMI 580.82.07              Driver Version: 580.82.07      CUDA Version: 13.0     |\n+-----------------------------------------+------------------------+----------------------+\n| GPU  Name                 Persistence-M | Bus-Id          Disp.A | Volatile Uncorr. ECC |\n| Fan  Temp   Perf          Pwr:Usage/Cap |           Memory-Usage | GPU-Util  Compute M. |\n|                                         |                        |               MIG M. |\n|=========================================+========================+======================|\n|   0  Tesla T4                       Off |   00000000:00:04.0 Off |                    0 |\n| N/A   48C    P8             15W /   70W |       3MiB /  15360MiB |      0%      Default |\n|                                         |                        |                  N/A |\n+-----------------------------------------+------------------------+----------------------+\n\n+-----------------------------------------------------------------------------------------+\n| Processes:                                                                              |\n|  GPU   GI   CI              PID   Type   Process name                        GPU Memory |\n|        ID   ID                                                               Usage      |\n|=========================================================================================|\n|  No running processes found                                                             |\n+-----------------------------------------------------------------------------------------+\n",
+    "nvidia_smi": "Fri Dec  4 09:17:30 2026       \n+-----------------------------------------------------------------------------------------+\n| NVIDIA-SMI 580.82.07              Driver Version: 580.82.07      CUDA Version: 13.0     |\n+-----------------------------------------+------------------------+----------------------+\n| GPU  Name                 Persistence-M | Bus-Id          Disp.A | Volatile Uncorr. ECC |\n| Fan  Temp   Perf          Pwr:Usage/Cap |           Memory-Usage | GPU-Util  Compute M. |\n|                                         |                        |               MIG M. |\n|=========================================+========================+======================|\n|   0  Tesla T4                       Off |   00000000:00:04.0 Off |                    0 |\n| N/A   47C    P8             13W /   70W |       3MiB /  15360MiB |      0%      Default |\n|                                         |                        |                  N/A |\n+-----------------------------------------+------------------------+----------------------+\n\n+-----------------------------------------------------------------------------------------+\n| Processes:                                                                              |\n|  GPU   GI   CI              PID   Type   Process name                        GPU Memory |\n|        ID   ID                                                               Usage      |\n|=========================================================================================|\n|  No running processes found                                                             |\n+-----------------------------------------------------------------------------------------+\n",
     "topology": "\t\u001b[4mGPU0\tCPU Affinity\tNUMA Affinity\tGPU NUMA ID\u001b[0m\nGPU0\t X \t0-1\t0\t\tN/A\n\nLegend:\n\n  X    = Self\n  SYS  = Connection traversing PCIe as well as the SMP interconnect between NUMA nodes (e.g., QPI/UPI)\n  NODE = Connection traversing PCIe as well as the interconnect between PCIe Host Bridges within a NUMA node\n  PHB  = Connection traversing PCIe as well as a PCIe Host Bridge (typically the CPU)\n  PXB  = Connection traversing multiple PCIe bridges (without traversing the PCIe Host Bridge)\n  PIX  = Connection traversing at most a single PCIe bridge\n  NV#  = Connection traversing a bonded set of # NVLinks\n",
     "tensorcore_bmm": true
   },
@@ -190,7 +190,7 @@
         "per_device_micro": 4,
         "world_size": 1,
         "updates": 2,
-        "seconds": 19.530234630999985,
+        "seconds": 19.992863420499987,
         "consumed": 131072,
         "processed": 262144,
         "scored": 66426,
@@ -209,7 +209,7 @@
         "per_device_micro": 2,
         "world_size": 1,
         "updates": 2,
-        "seconds": 21.72919903449997,
+        "seconds": 22.033087303499997,
         "consumed": 131072,
         "processed": 262144,
         "scored": 66450,
@@ -2095,7 +2095,7 @@
     "resume_global_batch": 2,
     "runs": {
       "full": {
-        "seconds": 31.141797275000044,
+        "seconds": 36.385540773,
         "steps": [
           1,
           2,
@@ -2107,7 +2107,7 @@
         "exit_code": 0
       },
       "interrupted": {
-        "seconds": 20.183066789999884,
+        "seconds": 23.127986530999976,
         "steps": [
           1,
           2,
@@ -2117,7 +2117,7 @@
         "exit_code": -9
       },
       "restarted": {
-        "seconds": 33.274782738999875,
+        "seconds": 25.631457614,
         "steps": [
           4,
           5,
@@ -2129,15 +2129,36 @@
     "worker_tree_killed": true
   },
   "throughput": {
-    "seconds": 127.53176205099999,
+    "pooling": "wall_seconds",
+    "duration": "short",
+    "gate_rule": "aggregate over wall_seconds below 1800 s; at or above 1800 s the steady-window mean is the gate and its untimed overhead is stated",
+    "seconds": 128.79374474900004,
+    "timed_seconds": 128.79374474900004,
+    "wall_seconds": 152.057809266,
+    "warmup_seconds": 23.256814890999976,
+    "untimed_seconds": 23.26406451699995,
     "consumed": 393216,
     "processed": 786432,
     "scored": 196356,
     "skipped": 0,
-    "consumed_tokens_per_second": 3083.2789704791567,
-    "processed_tokens_per_second": 6166.557940958313,
-    "scored_tokens_per_second": 1539.6635068954602,
-    "band": "ABOVE_STOP_BELOW_GREEN_BAND",
+    "processed_tokens_per_second": 5171.927727988421,
+    "consumed_tokens_per_second": 2585.9638639942104,
+    "scored_tokens_per_second": 1291.3246675579,
+    "band": "BELOW_STOP_THRESHOLD",
+    "bands": {
+      "steady_windows": "ABOVE_STOP_BELOW_GREEN_BAND",
+      "wall": "BELOW_STOP_THRESHOLD"
+    },
+    "steady_windows": {
+      "consumed_tokens_per_second": 3053.0675287555296,
+      "processed_tokens_per_second": 6106.135057511059,
+      "scored_tokens_per_second": 1524.5771476143411
+    },
+    "wall": {
+      "consumed_tokens_per_second": 2585.9638639942104,
+      "processed_tokens_per_second": 5171.927727988421,
+      "scored_tokens_per_second": 1291.3246675579
+    },
     "processed_tokens_per_second_thresholds": {
       "stop": 6000.0,
       "green_band": 13000.0
@@ -2149,27 +2170,43 @@
     "peak_margin_ok": true
   },
   "verdict": {
-    "status": "PASS",
-    "processed_tokens_per_second": 6166.557940958313,
-    "band": "ABOVE_STOP_BELOW_GREEN_BAND",
+    "status": "REJECT_BELOW_STOP_THRESHOLD",
+    "processed_tokens_per_second": 5171.927727988421,
+    "pooling": "wall_seconds",
+    "bands": {
+      "steady_windows": "ABOVE_STOP_BELOW_GREEN_BAND",
+      "wall": "BELOW_STOP_THRESHOLD"
+    },
+    "band": "BELOW_STOP_THRESHOLD",
     "resume_exact": true,
     "note": "short bounded screen, not production P0; quality, long-run AMP stability and full-corpus validation remain UNMEASURED"
   },
   "metrics": {
     "selected_micro_batch": 2,
     "grad_accum": 32,
-    "processed_input_tokens_per_second": 6166.557940958313,
-    "consumed_corpus_tokens_per_second": 3083.2789704791567,
-    "scored_targets_per_second": 1539.6635068954602,
+    "processed_input_tokens_per_second": 5171.927727988421,
+    "processed_input_tokens_per_second_pooling": "wall_seconds",
+    "processed_input_tokens_per_second_steady_windows": 6106.135057511059,
+    "processed_input_tokens_per_second_wall": 5171.927727988421,
+    "consumed_corpus_tokens_per_second": 2585.9638639942104,
+    "scored_targets_per_second": 1291.3246675579,
+    "bands": {
+      "steady_windows": "ABOVE_STOP_BELOW_GREEN_BAND",
+      "wall": "BELOW_STOP_THRESHOLD"
+    },
+    "gate_rule": "aggregate over wall_seconds below 1800 s; at or above 1800 s the steady-window mean is the gate and its untimed overhead is stated",
+    "warmup_seconds": 23.256814890999976,
+    "timed_seconds": 128.79374474900004,
+    "untimed_seconds": 23.26406451699995,
     "peak_allocated_bytes_per_device": 8151225344,
     "peak_reserved_bytes_per_device": 8701083648,
     "resume_exact": true,
     "resume_tokens_seen": 12288,
     "resume_optimizer_steps": 6,
     "resume_rng_equal": true,
-    "band": "ABOVE_STOP_BELOW_GREEN_BAND",
+    "band": "BELOW_STOP_THRESHOLD",
     "bundle_kind": "synthetic-fixture",
-    "verdict": "PASS"
+    "verdict": "REJECT_BELOW_STOP_THRESHOLD"
   },
   "unmeasured": [
     "trained-model quality and coherent conversation",
@@ -2178,5 +2215,5 @@
     "production P0 throughput confidence intervals",
     "two-T4 scaling unless --world-size 2 was selected"
   ],
-  "wall_seconds": 363.1717995449999
+  "wall_seconds": 374.989635431
 }

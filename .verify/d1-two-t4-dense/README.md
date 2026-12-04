@@ -31,7 +31,7 @@ evidence.
 
 ## Measured on one Colab T4, 2026-12-04
 
-Source head `6cfde66574972578115c8533fe1795698352aac1`, base `master`
+Source head `8cae768f845fedadb2f8bf278f9c3769ad61db2f`, base `master`
 `84081bc` (P1 controls and feasibility suite). One Google Colab T4 through the
 Colab CLI, Torch 2.14.1+cu130, CUDA 13.0, 15,637,086,208 B device memory. The
 bundle is an explicitly **synthetic** fixture (seeded random uint16 ids in
@@ -40,29 +40,42 @@ the frozen training-v1 probe bundle is not on this device. Every number below
 is **MEASURED** on that fixture and says nothing about the real corpus,
 trained-model quality, or paired T4s.
 
+The two poolings disagree on this short session, so both are stated and the
+gate follows the frozen rule (aggregate over `wall_seconds` below 1,800 s):
+
 | Quantity | MEASURED |
 | --- | ---: |
 | Selected global micro-batch / accumulation | 2 / 32 |
-| Processed input tokens/s | 6,166.56 |
-| Consumed corpus tokens/s | 3,083.28 |
-| Scored targets/s | 1,539.66 |
+| Processed input tokens/s, steady windows (127.53 s) | 6,106.14 |
+| Processed input tokens/s, wall (152.06 s) — **the gate** | **5,171.93** |
+| Consumed corpus tokens/s, steady / wall | 3,053.07 / 2,585.96 |
+| Scored targets/s, steady / wall | 1,524.58 / 1,291.32 |
 | Peak allocated / reserved per device | 8,151,225,344 B / 8,701,083,648 B |
-| Band | above the 6,000 stop, below the 13,000 green band |
+| Gate band | **BELOW_STOP_THRESHOLD** (5,171.93 < 6,000) |
+| Steady band | ABOVE_STOP_BELOW_GREEN_BAND (6,106.14, under 13,000) |
 | Resume continuity | PASS; sequences 1–6, 1–4, 4–6; `tokens_seen` 12,288; `optimizer_steps` 6; RNG equal; weight/optimizer max abs error 0.0 |
-| Wall seconds (final exec) | 363.17 |
+| Warmup / timed / wall seconds | 23.26 / 128.79 / 152.06 |
+| Untimed seconds | 23.26 (warmup 23.26 plus 0.007 s of barrier, synchronize and report writes) |
 
-The screen rejected micro 8 with OOM and micro 4 with a two-update peak of
-14,134,778,368 B, over the 13,291,523,276 B (85%) margin; micro 2 passed at
-8,136,921,088 B. A one-update screen had falsely accepted micro 4 at
-13,196,867,584 B, so the screen now runs two updates. Phase seconds: hardware
-3.54, screens 7.34 / 46.27 / 49.65, resume 84.60, throughput 155.95. The final
-session was one T4 VM held about 28 minutes across four exec attempts
-(DERIVED from timestamps; the three earlier attempts each fixed one harness bug
-and are not the record). Kaggle quota untouched; Colab usage is separate.
+The 23.26 s untimed region is one warmup update, not a hidden cost: the
+barriers, CUDA synchronizes and JSON writes outside the window timers cost
+0.007 s. That is why the steady and wall rates differ by about 15% on a 152 s
+run, and why the gate cannot be the steady mean here. The screen OOMed at
+micro 8 and rejected micro 4 with a two-update peak of 14,134,778,368 B against
+the 13,291,523,276 B (85%) margin; micro 2 passed at 8,136,921,088 B. A
+one-update screen had falsely accepted micro 4 at 13,196,867,584 B, so the
+screen now runs two updates. Phase seconds: hardware 3.62, micro 8 14.37 (OOM),
+micro 4 47.24, micro 2 50.05, resume 85.14, throughput 157.81. The corrected
+measurement was one T4 VM held about 7 minutes (DERIVED from timestamps); the
+earlier diagnostic session was a separate VM held about 28 minutes across four
+execs, of which three fixed harness bugs and are not the record. Kaggle quota
+was not touched; Colab usage is separate.
 
-Raw report: [kit/2026-12-04](kit/2026-12-04/), SHA-256 of
-`qualification.json` `0ac1b1bf9f0c279648ba13857d220c086e3b62490043f5879c8ba6a912a31eeb`.
-Dense two-T4 throughput and resume, and any real-token throughput, remain
+Raw report: [kit/2026-12-04](kit/2026-12-04/), with the pre-pooling-fix run
+retained at [kit/2026-12-04/pre-pooling-fix](kit/2026-12-04/pre-pooling-fix/),
+SHA-256 of the record `qualification.json`
+`97f4994da5ed0dcf2fe53531b54fe53b5550f8a0522dfeda977ead6efa3d048f`. Dense
+two-T4 throughput and resume, and any real-token throughput, remain
 **UNMEASURED**.
 
 ## Runtime and checks

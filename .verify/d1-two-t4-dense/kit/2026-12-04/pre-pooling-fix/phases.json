@@ -1,0 +1,42 @@
+[
+  {
+    "phase": "hardware",
+    "status": "PASS",
+    "exit_code": 0,
+    "seconds": 3.537713450999945,
+    "external_phase_cap_seconds": 60
+  },
+  {
+    "phase": "screen-micro08",
+    "status": "FAIL",
+    "exit_code": 1,
+    "seconds": 7.337146200999996,
+    "external_phase_cap_seconds": 100
+  },
+  {
+    "phase": "screen-micro04",
+    "status": "PASS",
+    "exit_code": 0,
+    "seconds": 46.27421815299999,
+    "external_phase_cap_seconds": 100
+  },
+  {
+    "phase": "screen-micro02",
+    "status": "PASS",
+    "exit_code": 0,
+    "seconds": 49.64887473299996,
+    "external_phase_cap_seconds": 100
+  },
+  {
+    "phase": "resume",
+    "status": "PASS",
+    "seconds": 84.5996468039998
+  },
+  {
+    "phase": "throughput",
+    "status": "PASS",
+    "exit_code": 0,
+    "seconds": 155.9500466259999,
+    "external_phase_cap_seconds": 300
+  }
+]

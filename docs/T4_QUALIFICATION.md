@@ -65,33 +65,64 @@ and `d1-dense-evidence.zip`.
 ## Measured record, 2026-12-04
 
 One Google Colab T4 through the Colab CLI, Torch 2.14.1+cu130, CUDA 13.0,
-15,637,086,208 B device memory, synthetic fixture as described above.
+15,637,086,208 B device memory, synthetic fixture as described above. The
+corrected run is the record; its pre-pooling-fix predecessor is retained under
+`pre-pooling-fix/`.
 
-| Quantity | MEASURED |
-| --- | ---: |
-| Selected global micro-batch / accumulation | 2 / 32 |
-| Processed input tokens/s | 6,166.56 |
-| Consumed corpus tokens/s | 3,083.28 |
-| Scored targets/s | 1,539.66 |
-| Peak allocated / reserved per device | 8,151,225,344 B / 8,701,083,648 B |
-| Band | above the 6,000 stop, below the 13,000 green band |
-| Resume continuity | PASS: sequences 1–6, 1–4, 4–6; `tokens_seen` 12,288; `optimizer_steps` 6; RNG equal; weight and optimizer max abs error 0.0 |
-| Final exec wall seconds | 363.17 |
+The two poolings disagree on this short session, so both are stated and the
+gate follows the frozen rule below (aggregate over `wall_seconds` below
+1,800 s):
 
-The screen OOMed at micro 8 and rejected micro 4 with a two-update peak of
-14,134,778,368 B against the 13,291,523,276 B margin; micro 2 measured
-8,136,921,088 B. A one-update screen had falsely accepted micro 4 at
-13,196,867,584 B, so the screen now runs two updates. Those phase seconds are
-in the raw report: hardware 3.54, micro 8 7.34 (OOM), micro 4 46.27, micro 2
-49.65, resume 84.60, throughput 155.95. The session was one T4 VM held about
-28 minutes across four exec attempts (DERIVED from timestamps); the three
-earlier attempts each fixed one harness bug and are not the record. Kaggle quota was
-not touched; Colab usage is separate.
+| Quantity | MEASURED | Pooling |
+| --- | ---: | --- |
+| Selected global micro-batch / accumulation | 2 / 32 | measured choice |
+| Processed input tokens/s | 6,106.14 | steady mean over the three windows (127.53 s) |
+| Processed input tokens/s | 5,171.93 | aggregate over `wall_seconds` 152.06 — **the gate** |
+| Consumed corpus tokens/s | 3,053.07 / 2,585.96 | steady / wall |
+| Scored targets/s | 1,524.58 / 1,291.32 | steady / wall |
+| Peak allocated / reserved per device | 8,151,225,344 B / 8,701,083,648 B | max across the timed windows |
+| Gate band | **BELOW_STOP_THRESHOLD** (5,171.93 < 6,000) | wall |
+| Steady band | ABOVE_STOP_BELOW_GREEN_BAND (6,106.14, under 13,000) | steady |
+| Resume continuity | PASS: sequences 1–6, 1–4, 4–6; `tokens_seen` 12,288; `optimizer_steps` 6; RNG equal; weight and optimizer max abs error 0.0 | — |
+| Warmup / timed / wall seconds | 23.26 / 128.79 / 152.06 | measured |
+| Untimed seconds | 23.26 (warmup 23.26 plus 0.007 s of barrier, synchronize and report writes outside the window timers) | measured |
+
+The 23.26 s is one untimed warmup update at the selected micro-batch, and it is
+the whole untimed region: the barriers, CUDA synchronizes and JSON writes cost
+0.007 s. That is why the steady and wall rates differ by about 15% on a 152 s
+run, and why the gate cannot be the steady mean here.
+
+Because the gate is below the 6,000 stop, this session's verdict is
+**REJECT_BELOW_STOP_THRESHOLD** even though the steady windows cleared it. The
+selection itself is unaffected: micro 8 OOMed, micro 4 measured a two-update
+peak of 14,134,778,368 B against the 13,291,523,276 B (85%) margin and was
+rejected, and micro 2 measured 8,136,921,088 B and was selected. A one-update
+screen had falsely accepted micro 4 at 13,196,867,584 B, so the screen now runs
+two updates. Phase seconds: hardware 3.62, micro 8 14.37 (OOM), micro 4 47.24,
+micro 2 50.05 (both screens PASS, only micro 2 under the margin), resume 85.14,
+throughput 157.81. The corrected measurement was one T4 VM held about 7 minutes
+(DERIVED from timestamps); the earlier diagnostic session was a separate VM
+held about 28 minutes across four execs, of which three fixed harness bugs and
+are not the record. Kaggle quota was not touched; Colab usage is separate.
 
 Raw report with hashes and per-phase logs:
-[.verify/d1-two-t4-dense/kit/2026-12-04](../.verify/d1-two-t4-dense/kit/2026-12-04/).
-The record's own `source_commit` is the branch head; the base is `master`
-`84081bc`.
+[.verify/d1-two-t4-dense/kit/2026-12-04](../.verify/d1-two-t4-dense/kit/2026-12-04/),
+with the earlier run at `pre-pooling-fix/`. The record's own `source_commit` is
+the branch head; the base is `master` `84081bc`.
+
+## Pooling rule (frozen before the next run)
+
+The stop threshold is a session property, so it is gated on the aggregate over
+`wall_seconds`: `processed / wall_seconds`, where `wall_seconds` covers the
+untimed warmup, the timed windows and the barrier, synchronize and report work
+around them. Below 1,800 s this is the gate, because a short screen is mostly
+untimed overhead and ignoring it flatters the result. At or above 1,800 s the
+gate is the steady-window mean (`processed / timed_seconds`) and the untimed
+overhead is still reported beside it, because a long run amortizes it and the
+amortization is then stated rather than hidden. Both rates, each labelled with
+its pooling, always appear in `metrics` and `throughput`, with a band for each;
+`metrics.band` and the verdict follow the gate. The rule is code
+(`GATE_RULE`, `LONG_SESSION_SECONDS`) and is not chosen after a number is seen.
 
 ## Accept and reject thresholds
 
@@ -189,12 +220,17 @@ Notebook output: `d1-dense-evidence.zip` with `qualification.json`,
 | `status` | str | `RUNNING`, `PASS`, `REJECT_BELOW_STOP_THRESHOLD`, `FAIL` |
 | `metrics` | object | Flat summary; the only block most consumers need |
 | `metrics.selected_micro_batch`, `.grad_accum` | int | Measured choice, global micro-batch and accumulation |
-| `metrics.processed_input_tokens_per_second` | float | Prefix + active tokens over timed wall seconds |
+| `metrics.processed_input_tokens_per_second` | float | Gated rate: prefix + active tokens over the gate's pooling |
+| `metrics.processed_input_tokens_per_second_pooling` | str | `wall_seconds` (short session) or `timed_windows` (long session) |
+| `metrics.processed_input_tokens_per_second_steady_windows`, `.processed_input_tokens_per_second_wall` | float | Both poolings, always reported |
+| `metrics.band` / `.bands` | str / object | Band under the gate, and each pooling's band |
+| `metrics.warmup_seconds`, `.timed_seconds`, `.untimed_seconds` | float | Measured overhead accounting |
+| `metrics.gate_rule` | str | The frozen pooling rule |
 | `metrics.consumed_corpus_tokens_per_second` | float | Loader tokens over the same seconds |
 | `metrics.scored_targets_per_second` | float | Masked targets contributing to loss |
 | `metrics.peak_allocated_bytes_per_device`, `.peak_reserved_bytes_per_device` | int | Torch peaks, max across ranks |
 | `metrics.resume_exact`, `.resume_tokens_seen`, `.resume_optimizer_steps`, `.resume_rng_equal` | bool/int | Continuity verdict and exact counters |
-| `metrics.band`, `.verdict` | str | Threshold band and overall status |
+| `metrics.band`, `.verdict` | str | Gate band and overall status (`REJECT_BELOW_STOP_THRESHOLD` here) |
 | `screen.candidates` | list | Every measured candidate: status, peaks, seconds, skips |
 | `screen.rejected` | list | Candidates rejected by margin, skip or OOM |
 | `resume` | object | `checks`, `failed`, `update_sequences`, `checkpoint_boundary`, per-run `steps`/`seconds`/`exit_code`, `world_size` |
@@ -226,12 +262,12 @@ fixture only.
 | --- | --- | --- |
 | `selected_micro_batch`, `grad_accum` | **MEASURED** (synthetic) | `python -c "import json;print(json.load(open('qualification.json'))['screen']['selection'])"` |
 | per-device peak allocated / reserved bytes | **MEASURED** (synthetic) | `python -c "import json;m=json.load(open('qualification.json'))['metrics'];print(m['peak_allocated_bytes_per_device'],m['peak_reserved_bytes_per_device'])"` |
-| processed input tokens/s | **MEASURED** (synthetic) | `python -c "import json;print(json.load(open('qualification.json'))['metrics']['processed_input_tokens_per_second'])"` |
-| consumed corpus tokens/s | **MEASURED** (synthetic) | same file, `['metrics']['consumed_corpus_tokens_per_second']` |
-| scored targets/s | **MEASURED** (synthetic) | same file, `['metrics']['scored_targets_per_second']` |
+| processed input tokens/s | **MEASURED** (synthetic), gate wall 5,171.93 / steady 6,106.14 | `python -c "import json;m=json.load(open('qualification.json'))['metrics'];print(m['processed_input_tokens_per_second'],m['processed_input_tokens_per_second_pooling'],m['processed_input_tokens_per_second_steady_windows'],m['processed_input_tokens_per_second_wall'])"` |
+| consumed corpus tokens/s | **MEASURED** (synthetic), gate 2,585.96 / steady 3,053.07 | same file, `['metrics']['consumed_corpus_tokens_per_second']` |
+| scored targets/s | **MEASURED** (synthetic), gate 1,291.32 / steady 1,524.58 | same file, `['metrics']['scored_targets_per_second']` |
 | resume verdict, killed boundary, counters, RNG | **MEASURED** (synthetic) | `python -c "import json;print(json.load(open('qualification.json'))['resume'])"` |
 | phase wall seconds | **MEASURED** | `python -c "import json;print(json.load(open('qualification.json'))['phases'])"` |
-| overall verdict and band | **MEASURED** (synthetic) | `python -c "import json;print(json.load(open('qualification.json'))['verdict'])"` |
+| overall verdict and band | **MEASURED** (synthetic): `REJECT_BELOW_STOP_THRESHOLD` under wall pooling, steady band above stop | `python -c "import json;print(json.load(open('qualification.json'))['verdict'])"` |
 
 The same fields on the frozen training-v1 bundle remain **UNMEASURED**. Fill
 them by placing that bundle at `--bundle` and rerunning the notebook; the
@@ -244,12 +280,6 @@ trained-model quality and coherent conversation, long-run AMP stability beyond
 six resume updates, full-corpus validation latency, checkpoint upload and
 retention, production P0 confidence intervals, and cross-stack bitwise
 determinism.
-
-A `PASS` still leaves **UNMEASURED**: trained-model quality, coherent
-conversation, long-run AMP stability beyond six resume updates, full-corpus
-validation latency, checkpoint upload/retention, production P0 confidence
-intervals, cross-stack bitwise determinism, and two-T4 scaling unless
-`world_size` was 2. Those are separate experiments with their own budgets.
 
 ## What changed in delivered code
 

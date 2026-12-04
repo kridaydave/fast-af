@@ -1,16 +1,16 @@
-[W1204 09:06:48.060505767 CUDACachingAllocator.cpp:3934] memory allocation failed with OOM on device 0 while trying to allocate 134217728 bytes (free: 58523648, total: 15637086208).
-[W1204 09:06:48.151148271 CUDACachingAllocator.cpp:3934] memory allocation failed with OOM on device 0 while trying to allocate 134217728 bytes (free: 92078080, total: 15637086208).
+[W1204 09:17:45.937166096 CUDACachingAllocator.cpp:3934] memory allocation failed with OOM on device 0 while trying to allocate 134217728 bytes (free: 58523648, total: 15637086208).
+[W1204 09:17:45.029174091 CUDACachingAllocator.cpp:3934] memory allocation failed with OOM on device 0 while trying to allocate 134217728 bytes (free: 92078080, total: 15637086208).
 Traceback (most recent call last):
-  File "/content/d1-dense-qualification/src/experiments/d1_two_t4/qualify.py", line 670, in <module>
+  File "/content/d1-dense-qualification/src/experiments/d1_two_t4/qualify.py", line 710, in <module>
     sys.exit(main())
              ~~~~^^
-  File "/content/d1-dense-qualification/src/experiments/d1_two_t4/qualify.py", line 660, in main
+  File "/content/d1-dense-qualification/src/experiments/d1_two_t4/qualify.py", line 700, in main
     screen(args.bundle, args.out, args.micro, args.backend or 'chunk-tc', args.world_size)
     ~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  File "/content/d1-dense-qualification/src/experiments/d1_two_t4/qualify.py", line 305, in screen
+  File "/content/d1-dense-qualification/src/experiments/d1_two_t4/qualify.py", line 332, in screen
     norm, skipped, loss = one_update()
                           ~~~~~~~~~~^^
-  File "/content/d1-dense-qualification/src/experiments/d1_two_t4/qualify.py", line 288, in one_update
+  File "/content/d1-dense-qualification/src/experiments/d1_two_t4/qualify.py", line 315, in one_update
     summed = d.loss(parallel, inputs, targets, mask, 32,
                     clean_inputs=targets)
   File "/content/d1-dense-qualification/src/scripts/distributed_training.py", line 57, in loss
