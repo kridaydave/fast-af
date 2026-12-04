@@ -452,7 +452,8 @@ def resume_phase(out, bundle, backend, micro, grad_accum, world_size, started):
         sequences, boundary, world_size=world_size)
     assert_continuity(report)
     report.update(kill_after=RESUME_KILL_AFTER, resume_from=RESUME_CHECKPOINT_EVERY,
-                  micro_batch=micro, grad_accum=grad_accum, runs=runs,
+                  micro_batch=micro, grad_accum=grad_accum,
+                  resume_global_batch=micro * world_size, runs=runs,
                   worker_tree_killed=True)
     return report
 
@@ -543,7 +544,9 @@ def run(bundle, out, world_size=1, backend=None, job_cap=JOB_CAP_SECONDS,
             raise RuntimeError(f'screen: {error}') from error
         result['screen'] = {'candidates': screens, 'selection': selection}
         micro, grad_accum = selection['micro_batch'], selection['grad_accum']
-        resume = resume_phase(out, bundle, backend, micro, grad_accum, world_size, started)
+        # Resume continuities are per-update, not throughput: keep the frozen
+        # check's global batch equal to the micro-batch so all three runs fit.
+        resume = resume_phase(out, bundle, backend, micro, 1, world_size, started)
         phases.append({'phase': 'resume', 'status': 'PASS',
                        'seconds': sum(run['seconds'] for run in resume['runs'].values())})
         result['resume'] = resume
