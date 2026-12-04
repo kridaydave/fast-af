@@ -230,6 +230,22 @@ def prepare(manifest, out, seed=17, limit=10000, smoke=False, validation_fractio
     config = json.loads(manifest.read_text(encoding="utf-8"))
     if not isinstance(config, dict) or not isinstance(config.get("sources"), list) or not config["sources"]:
         raise ValueError("manifest must contain a nonempty sources list")
+    present = {src.get("bucket") for src in config["sources"] if isinstance(src, dict)}
+    absent = config.get("absent", [])
+    if not isinstance(absent, list):
+        raise ValueError("absent must be a list of declared-but-unavailable sources")
+    for index, entry in enumerate(absent):
+        if not isinstance(entry, dict):
+            raise ValueError(f"absent {index}: must be an object")
+        for key in ("bucket", "dataset_repo", "revision", "license", "reason"):
+            if not isinstance(entry.get(key), str) or not entry[key].strip():
+                raise ValueError(f"absent {index}: missing {key}")
+        if entry["bucket"] not in BUCKETS:
+            raise ValueError(f"absent {index}: invalid bucket")
+        if entry["bucket"] in present:
+            raise ValueError(f"absent {index}: bucket {entry['bucket']} also has a source")
+        if not smoke and not re.fullmatch(r"[0-9a-f]{40}", entry["revision"]):
+            raise ValueError(f"absent {index}: immutable 40-character dataset revision required outside smoke mode")
     bg, fragments, benchmarks = benchmark_index(config, manifest.parent, smoke)
     substring_index = SubstringIndex(fragments)
     if __package__:
@@ -322,6 +338,7 @@ def prepare(manifest, out, seed=17, limit=10000, smoke=False, validation_fractio
             "sampling": "lowest SHA256(seed, normalized document hash) per source",
             "split": "SHA256(seed, normalized document hash)",
             "planned_token_mix": PLANNED_MIX, "token_mix_enforced": False,
+            "absent_buckets": absent,
             "smoke_only": smoke, "benchmark_checks": {"ngram_words": NGRAM, "substring_min_chars": 32},
             "benchmarks": benchmarks, "sources": sources, "counts": dict(totals),
             "outputs": {s: {"path": f"{s}.jsonl", "sha256": filehash(target / f"{s}.jsonl"),
