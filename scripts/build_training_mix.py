@@ -11,10 +11,12 @@ import numpy as np
 
 if __package__:
     from .prepare_corpus import (BUCKETS, SPECIAL, canonical, destination, document_hash,
-                                filehash, prepared_manifest, records, write_manifest, digest)
+                                filehash, prepared_manifest, records, refuse_feasibility,
+                                write_manifest, digest)
 else:
     from prepare_corpus import (BUCKETS, SPECIAL, canonical, destination, document_hash,
-                               filehash, prepared_manifest, records, write_manifest, digest)
+                               filehash, prepared_manifest, records, refuse_feasibility,
+                               write_manifest, digest)
 
 WEIGHTS = {'code': 10, 'web': 7, 'math': 3}
 
@@ -26,6 +28,7 @@ def build(prepared, tokenizer_dir, output, train_tokens=100_000_000,
         raise ValueError('positive token budgets, seq_len, shard size and nonnegative seed required')
     prepared, tokenizer_dir = Path(prepared), Path(tokenizer_dir)
     corpus_path, token_path = prepared/'manifest.json', tokenizer_dir/'tokenizer.json'
+    refuse_feasibility(prepared, 'build prepared corpus')
     corpus = prepared_manifest(corpus_path, prepared/'train.jsonl', prepared/'validation.jsonl')
     if corpus['smoke_only']:
         raise ValueError('actual training mixture requires non-smoke prepared data')

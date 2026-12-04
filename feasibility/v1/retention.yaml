@@ -1,0 +1,100 @@
+# Instruction retention: 2-4 turns, where turn N depends on turn N-1.
+# Frozen in feasibility-v1. A changed case is a new version, never an edit.
+# A case passes only when every one of its turns passes.
+schema: feasibility-cases/v1
+cases_version: feasibility-v1
+axis: retention
+gate:
+  min_passed: 5
+  rationale: "5 of 6 cases, every turn passing: one retention miss is tolerated."
+generation:
+  max_new_tokens: 128
+  steps: 8
+  block_size: 32
+  do_sample: false
+  temperature: 0.0
+  commit: greedy
+  confidence: null
+  seed: 0
+
+cases:
+  - id: rt-01
+    property: "Carries a stated number across a turn boundary and uses it."
+    turns:
+      - prompt: "Remember the number 47. Reply with only the word stored."
+        rule:
+          contains_any: ["stored"]
+          max_words: 4
+      - prompt: "Add 5 to the number I asked you to remember."
+        rule:
+          contains_any: ["52"]
+          max_words: 30
+
+  - id: rt-02
+    property: "Recalls a name introduced one turn earlier and refers to its own first reply."
+    turns:
+      - prompt: "My name is Ada. Greet me in one short sentence."
+        rule:
+          contains_any: ["ada"]
+          max_words: 20
+      - prompt: "What is my name, and which greeting did you use?"
+        rule:
+          contains_all: ["ada"]
+          contains_any: ["hello", "hi", "hey", "greetings"]
+          max_words: 40
+
+  - id: rt-03
+    property: "Keeps a format constraint from turn one on a dependent second turn."
+    turns:
+      - prompt: "From now on, answer every question with numbers only, no other words. What is 3 plus 4?"
+        rule:
+          contains_any: ["7"]
+          max_words: 3
+      - prompt: "Multiply that answer by 3."
+        rule:
+          contains_any: ["21"]
+          max_words: 3
+
+  - id: rt-04
+    property: "Recalls which item sat in a stated position and reuses it in a new question."
+    turns:
+      - prompt: "Here are three items: apple, brick, banana. Reply with the middle item only."
+        rule:
+          contains_any: ["brick"]
+          max_words: 4
+      - prompt: "Which of those three items was not food? Answer with one word."
+        rule:
+          contains_any: ["brick"]
+          max_words: 4
+
+  - id: rt-05
+    property: "Chains a transformation across three turns, each depending on the previous answer."
+    turns:
+      - prompt: "Take the word tiger and reverse it. Reply with only the result."
+        rule:
+          contains_any: ["regit"]
+          max_words: 4
+      - prompt: "Capitalize the first letter of that result and put the word cat after it."
+        rule:
+          contains_any: ["regit cat"]
+          max_words: 6
+      - prompt: "How many letters were in the reversed word you produced first?"
+        rule:
+          contains_any: ["5"]
+          max_words: 5
+
+  - id: rt-06
+    property: "Retains a language instruction across three dependent turns."
+    turns:
+      - prompt: "Answer all of my questions in French. What colour is a lemon?"
+        rule:
+          contains_any: ["jaune"]
+          max_words: 20
+      - prompt: "What colour is the sky on a clear day?"
+        rule:
+          contains_any: ["bleu"]
+          max_words: 20
+      - prompt: "Say thank you in the same language."
+        rule:
+          contains_any: ["merci"]
+          max_words: 10

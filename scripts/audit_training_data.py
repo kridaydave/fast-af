@@ -7,10 +7,10 @@ import json
 from pathlib import Path
 import numpy as np
 if __package__:
-    from .prepare_corpus import (benchmark_index,canonical,digest,document_hash,filehash,norm,records,split_for,SubstringIndex,grams,write_manifest)
+    from .prepare_corpus import (benchmark_index,canonical,digest,document_hash,filehash,norm,records,refuse_feasibility,split_for,SubstringIndex,grams,write_manifest)
     from .near_dedup import NearDedup
 else:
-    from prepare_corpus import (benchmark_index,canonical,digest,document_hash,filehash,norm,records,split_for,SubstringIndex,grams,write_manifest)
+    from prepare_corpus import (benchmark_index,canonical,digest,document_hash,filehash,norm,records,refuse_feasibility,split_for,SubstringIndex,grams,write_manifest)
     from near_dedup import NearDedup
 
 
@@ -29,6 +29,10 @@ def audit(bundle,prepared=None,source_config=None,corpus_audit=None):
     for filename,key in [('tokenizer.json','tokenizer_sha256'),('tokenizer_manifest.json','tokenizer_manifest_sha256'),('prepared_manifest.json','prepared_manifest_sha256')]:
         if filehash(bundle/filename)!=meta[key]:raise ValueError('bundle lineage hash mismatch: '+filename)
     corpus=checked(bundle/'prepared_manifest.json','prepared-corpus/v1')
+    for index,src in enumerate(corpus.get('sources',[])):
+        if isinstance(src,dict):
+            for key in ('source_file','path'):
+                if isinstance(src.get(key),str):refuse_feasibility(src[key],f'audited source {index}')
     tokenizer=checked(bundle/'tokenizer_manifest.json','tokenizer/v1')
     if corpus['smoke_only'] or tokenizer['smoke_only']:raise ValueError('smoke lineage')
     if tokenizer['prepared_manifest_sha256']!=meta['prepared_manifest_sha256'] or tokenizer['tokenizer_sha256']!=meta['tokenizer_sha256']:raise ValueError('tokenizer lineage mismatch')

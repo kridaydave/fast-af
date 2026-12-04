@@ -18,6 +18,25 @@ BUCKETS = ("code", "web", "math")
 SPECIAL = ("[MASK]", "[EOS]", "[PAD]", "[UNK]", "[BOS]")
 PLANNED_MIX = {"code": 0.50, "web": 0.35, "math": 0.15}
 NGRAM = 13
+FEASIBILITY_DATA = "feasibility"
+
+
+def feasibility_path(path):
+    """True when a path sits inside the held-out feasibility data path.
+
+    `feasibility/` holds the base feasibility suite: held-out evaluation cases
+    that must never enter a training split. The exclusion is by directory name,
+    so a new cases version is excluded without a code change.
+    """
+    return FEASIBILITY_DATA in Path(path).parts
+
+
+def refuse_feasibility(path, what):
+    """Refuse an input under `feasibility/` before any bytes are read."""
+    if feasibility_path(path):
+        raise ValueError(
+            f"{what}: {path} is inside the held-out feasibility data path; the "
+            "suite must never enter a training split or an audit input")
 
 
 def canonical(value):
@@ -93,6 +112,11 @@ def prepared_manifest(path, train, validation=None):
     claimed = meta.pop("fingerprint", None)
     if claimed != digest(canonical(meta).encode()):
         raise ValueError("prepared manifest fingerprint mismatch")
+    for index, src in enumerate(meta.get("sources", [])):
+        if isinstance(src, dict):
+            for key in ("source_file", "path"):
+                if isinstance(src.get(key), str):
+                    refuse_feasibility(src[key], f"prepared source {index}")
     for split, filename in (("train", train), ("validation", validation)):
         if filename is not None and meta.get("outputs", {}).get(split, {}).get("sha256") != filehash(filename):
             raise ValueError(f"{split} file does not match prepared manifest")
@@ -150,6 +174,7 @@ def benchmark_index(config, base, smoke):
         if not smoke and (not re.fullmatch(r"[0-9a-f]{40}", entry.get("revision", "")) or not entry.get("dataset_repo")):
             raise ValueError(f"{name}: pinned benchmark dataset_repo/revision required")
         path = base / entry["path"]
+        refuse_feasibility(path, f"benchmark {name}")
         count = 0
         task_ids, suite_grams, suite_fragments = set(), set(), set()
         for row in records(path):
@@ -225,6 +250,7 @@ def prepare(manifest, out, seed=17, limit=10000, smoke=False, validation_fractio
         if not smoke and not re.fullmatch(r"[0-9a-f]{40}", src["revision"]):
             raise ValueError(f"source {index}: immutable 40-character dataset revision required outside smoke mode")
         path = manifest.parent / src["source_file"]
+        refuse_feasibility(path, f"source {index}")
         source_meta = {**src, "sha256": filehash(path)}
         if not smoke:
             source_meta["export_manifest_sha256"] = verify_source_export(src, manifest.parent)
@@ -307,6 +333,9 @@ def pack(args):
     from tokenizers import Tokenizer
     if type(args.seq_len) is not int or args.seq_len < 1:
         raise ValueError("seq_len must be positive")
+    # Refuse held-out feasibility inputs before loading any model or corpus.
+    refuse_feasibility(args.train, "pack train")
+    refuse_feasibility(args.validation, "pack validation")
     tok = Tokenizer.from_file(str(args.tokenizer))
     if tok.truncation is not None or tok.padding is not None:
         raise ValueError("tokenizer truncation/padding must be disabled for packing")

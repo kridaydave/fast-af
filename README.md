@@ -25,6 +25,11 @@ python -m bench --only smollm2-135m,qwen3.5-0.8b
 
 The harness is in `bench/`, the model roster in `bench/config.yaml`, the docs in `docs/`, and the recorded runs in `results_t4*.yaml`. Start with `docs/DATA_PIPELINE.md` and `docs/TOKENIZER.md` if you want to build the data.
 
+The [base feasibility suite](docs/FEASIBILITY_SUITE.md) freezes 28 held-out cases for
+coherent answers, short multi-turn instruction retention and honest uncertainty,
+with a sha256 case manifest, a CPU dry run and a results record that keeps every
+raw generation. It has no score until a checkpoint exists.
+
 The [actual training-data workflow](docs/TRAINING_DATA.md) fetches pinned sources,
 filters the full benchmark sets, and enforces the token mixture. The
 [minimal training loop](docs/TRAINING_LOOP.md) trains and resumes a small
@@ -50,6 +55,7 @@ measured throughput recorded in [the T4 optimization evidence](.verify/d1-t4-spe
 - Historical `results_t4*.yaml` HumanEval rows are completion-protocol, 50-problem runs. They are not valid quality evidence for the chat protocol, and no fixed accuracy is claimed from them.
 - TPS counts total model computation after host-side tokenization, including AR prefill or diffusion cache warm. Prefill is reported separately.
 - DFlash2 (B2) is unwired and has no 0.8B drafter. It is marked unavailable, not hidden.
+- The feasibility suite is frozen and dry-runs on CPU; no D1 checkpoint exists on the dev box, so it has no score. A CPU run is not evidence of CUDA, T4, throughput or quality.
 
 ## Contribute
 
