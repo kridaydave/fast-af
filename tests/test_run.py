@@ -4,6 +4,7 @@ fit_prompt must hit the token target exactly with both tokenizer APIs the
 harness meets: HF (encode returns list[int]) and tokenizers.Tokenizer
 (encode returns an Encoding with .ids).
 """
+from bench.results import sha256_text
 from bench.run import _SPEED_PROMPTS, fit_prompt
 
 TARGET = 1024
@@ -171,7 +172,8 @@ def test_run_persists_atomically_after_each_model(tmp_path, monkeypatch):
         calls.append(model["id"])
         if model["id"] == "bad":
             raise RuntimeError("boom")
-        return {"id": "ok", "speed": {}}
+        return {"id": "ok", "prompt": "p", "prompt_sha256": sha256_text("p"),
+                "speed": {}}
 
     monkeypatch.setattr(run_module, "run_model", fake_run_model)
     monkeypatch.setattr(run_module, "_provenance", lambda path: {
