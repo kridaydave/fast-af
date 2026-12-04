@@ -8,7 +8,9 @@ This module is independent of bench/ and the evaluation tooling; validation
 here is masked cross-entropy on the bundle's own validation split.
 
 Select the original smoke transformer or the D1 GDN/GQA hybrid. `--p1` stays
-blocked until actual GPU validation and P0 measurements are available.
+blocked until the operational controls in ``run_controls`` are configured, the
+frozen evaluation protocol exists, and actual GPU validation and P0 measurements
+are available.
 """
 from __future__ import annotations
 import argparse
@@ -18,7 +20,9 @@ import math
 import os
 import platform
 import random
+import shlex
 import subprocess
+import time
 from dataclasses import asdict, dataclass, field
 from contextlib import contextmanager
 from pathlib import Path
@@ -32,10 +36,16 @@ if __package__:
     from .distributed_training import DistributedTraining
     from .prepare_corpus import canonical, digest, filehash
     from .d1_model import D1Config, D1LM, backend_info, require_fla_device
+    from .run_controls import (CHARGE_KINDS, PROVIDER_SESSION_CAP_MINUTES, CheckpointStore,
+                               ExportSink, RetentionPolicy, WallTimeController, WeeklyLedger,
+                               get_snapshot_reader, read_quota_snapshot, write_run_progress)
 else:
     from distributed_training import DistributedTraining
     from prepare_corpus import canonical, digest, filehash
     from d1_model import D1Config, D1LM, backend_info, require_fla_device
+    from run_controls import (CHARGE_KINDS, PROVIDER_SESSION_CAP_MINUTES, CheckpointStore,
+                              ExportSink, RetentionPolicy, WallTimeController, WeeklyLedger,
+                              get_snapshot_reader, read_quota_snapshot, write_run_progress)
 
 SCHEMA = 'training-mixture/v1'
 MASK_ID = 0
@@ -43,6 +53,9 @@ FORBIDDEN_IDS = (0, 2, 3, 4)  # MASK, PAD, UNK, BOS; EOS=1 is a legal target
 RESERVED_IDS = (0, 1, 2, 3, 4)  # MASK, EOS, PAD, UNK, BOS are never masked
 SPECIAL_IDS = {'[MASK]': 0, '[EOS]': 1, '[PAD]': 2, '[UNK]': 3, '[BOS]': 4}
 CHECKPOINT_VERSION = 4
+# A session that stopped at a checkpoint boundary inside its own budget, so it can
+# be resumed. Distinct from 1 (crash) and 2 (refused configuration).
+EXIT_SESSION_STOPPED = 3
 
 
 def load_manifest(bundle, verify_hashes=False):
@@ -436,10 +449,30 @@ class TrainConfig:
     d1_supervision: str = 'frontier'
     p1: bool = False
     verify_hashes: bool = False
+    retention_keep_last: int = 0
+    retention_keep_best: int = 1
+    retention_keep_every: int = 0
+    export_dir: str | None = None
+    export_command: str | None = None
+    export_manifest: str | None = None
+    quota_snapshot: str | None = None
+    quota_ledger: str | None = None
+    quota_format: str = 'auto'
+    session_chunk_hours: float = 0.0
+    max_session_minutes: float = 0.0
+    session_cap_minutes: float = PROVIDER_SESSION_CAP_MINUTES
 
 
-# Run locations and hash checking do not change the training trajectory.
-CONFIG_HASH_EXCLUDE = ('out', 'verify_hashes')
+# Run locations, hash checking and the operational controls do not change the
+# training trajectory: retention, the export sink, the weekly ledger and the
+# session budget decide what a run keeps, charges and where it stops, never a
+# gradient or a random draw. Excluding them keeps an earlier checkpoint
+# resumable under a different session budget.
+CONFIG_HASH_EXCLUDE = ('out', 'verify_hashes', 'retention_keep_last', 'retention_keep_best',
+                       'retention_keep_every', 'export_dir', 'export_command', 'export_manifest',
+                       'quota_snapshot',
+                       'quota_ledger', 'quota_format', 'session_chunk_hours', 'max_session_minutes',
+                       'session_cap_minutes')
 
 
 def config_hash_of(cfg):
@@ -454,7 +487,67 @@ def config_hash_of(cfg):
     return digest(canonical(payload).encode())
 
 
+def p1_missing(cfg):
+    """Prerequisites the --p1 guard still lacks, naming each one it checks.
+
+    Empty means the guard passes. The operational controls are required only
+    when configured is not enough: a run that leaves them off is still refused.
+    """
+    missing = []
+    if cfg.retention_keep_last < 1:
+        missing.append('checkpoint retention (--retention-keep-last)')
+    if not (cfg.export_dir or cfg.export_command):
+        missing.append('checkpoint export sink (--export-dir or --export-command)')
+    if not (cfg.quota_snapshot and cfg.quota_ledger and cfg.session_chunk_hours > 0):
+        missing.append('weekly quota ledger (--quota-snapshot, --quota-ledger, --session-chunk-hours)')
+    if not cfg.max_session_minutes > 0:
+        missing.append('wall-time controller (--max-session-minutes below the provider '
+                       'session cap)')
+    missing.append('frozen evaluation protocol is pending')
+    if cfg.profile != 'd1':
+        missing.append('profile=d1')
+    if cfg.device != 'cuda':
+        missing.append('device=cuda')
+    if not cfg.amp:
+        missing.append('amp=true')
+    if not cfg.eval_full:
+        missing.append('eval_full=true')
+    if not cfg.verify_hashes:
+        missing.append('verify_hashes=true')
+    if cfg.batch_size * cfg.grad_accum != 64:
+        missing.append('global batch 64 sequences')
+    return missing
+
+
+def _validate_controls(cfg):
+    """Reject control settings that could not do their job, before any training."""
+    if cfg.retention_keep_last:
+        RetentionPolicy(cfg.retention_keep_last, cfg.retention_keep_best, cfg.retention_keep_every)
+    elif cfg.retention_keep_every or cfg.retention_keep_best != 1:
+        raise ValueError('checkpoint retention needs --retention-keep-last >= 1')
+    if cfg.export_dir and cfg.export_command:
+        raise ValueError('configure one export sink, not both --export-dir and --export-command')
+    if cfg.export_dir or cfg.export_command:
+        ExportSink(directory=cfg.export_dir, command=cfg.export_command, manifest=cfg.export_manifest)
+    if cfg.quota_format not in (None, 'auto'):
+        get_snapshot_reader(cfg.quota_format)
+    if (cfg.quota_snapshot is None) != (cfg.quota_ledger is None):
+        raise ValueError('the weekly quota ledger needs both --quota-snapshot and --quota-ledger')
+    if not isinstance(cfg.session_chunk_hours, (int, float)) or not math.isfinite(cfg.session_chunk_hours) \
+            or cfg.session_chunk_hours < 0:
+        raise ValueError('session_chunk_hours must be a finite, nonnegative number of hours')
+    if cfg.quota_snapshot and not cfg.session_chunk_hours:
+        raise ValueError('a quota ledger needs the declared session chunk (--session-chunk-hours)')
+    if cfg.session_chunk_hours and not cfg.quota_snapshot:
+        raise ValueError('--session-chunk-hours requires --quota-snapshot and --quota-ledger')
+    if cfg.max_session_minutes:
+        WallTimeController(cfg.max_session_minutes, cap_minutes=cfg.session_cap_minutes)
+        if cfg.session_chunk_hours and cfg.max_session_minutes > cfg.session_chunk_hours * 60:
+            raise ValueError('the declared session chunk must cover --max-session-minutes')
+
+
 def _validate(cfg):
+    _validate_controls(cfg)
     if cfg.d1_supervision not in ('frontier', 'all-blocks'):
         raise ValueError('d1_supervision must be frontier or all-blocks')
     if cfg.d1_supervision == 'all-blocks' and (cfg.profile != 'd1' or cfg.gdn_backend == 'fla'):
@@ -506,19 +599,7 @@ def _validate(cfg):
     if cfg.gdn_backend not in ('torch', 'chunk', 'chunk-tc', 'fla'):
         raise ValueError('gdn_backend must be torch, chunk, chunk-tc or fla')
     if cfg.p1:
-        missing = ['cumulative GPU budget, checkpoint retention/upload and frozen evaluation protocol are pending; requalify P0 for the selected configuration']
-        if cfg.profile != 'd1':
-            missing.append('profile=d1')
-        if cfg.device != 'cuda':
-            missing.append('device=cuda')
-        if not cfg.amp:
-            missing.append('amp=true')
-        if not cfg.eval_full:
-            missing.append('eval_full=true')
-        if not cfg.verify_hashes:
-            missing.append('verify_hashes=true')
-        if cfg.batch_size * cfg.grad_accum != 64:
-            missing.append('global batch 64 sequences')
+        missing = p1_missing(cfg)
         if missing:
             raise ValueError('P1 requested without prerequisites: ' + ', '.join(missing))
     if (cfg.profile == 'd1') != (cfg.mask_mode == 'blockwise'):
@@ -651,6 +732,9 @@ def save_checkpoint(path, payload):
 
 def load_checkpoint(path, verify_integrity=True):
     path = Path(path)
+    if path.suffix != '.pt':
+        # A sibling temp file from an interrupted write is never a checkpoint.
+        raise ValueError(f'refusing to resume from a non-checkpoint file: {path}')
     sidecar = path.with_name(path.name + '.sha256')
     if verify_integrity:
         if not sidecar.exists():
@@ -747,21 +831,163 @@ def d1_training_execution(supervision, device):
         torch.use_deterministic_algorithms(previous, warn_only=warn_only)
 
 
-def train(cfg, resume=None, log=print):
+def train(cfg, resume=None, log=print, clock=None):
+    """Train one session. ``clock`` overrides the monotonic session clock in tests."""
     with d1_training_execution(cfg.d1_supervision, cfg.device):
-        return _train_distributed(cfg, resume, log)
+        return _train_distributed(cfg, resume, log, clock)
 
 
-def _train_distributed(cfg, resume, log):
+def _train_distributed(cfg, resume, log, clock=None):
     _validate(cfg)
+    Path(cfg.out).mkdir(parents=True, exist_ok=True)
     distributed = DistributedTraining(cfg.world_size, cfg.device)
+    controls = SessionControls(cfg, cfg.out, clock=clock, rank=distributed.rank)
+    failed = True
     try:
-        return _train(cfg, resume, log, distributed)
+        summary = _train(cfg, resume, log, distributed, controls)
+        failed = False
     finally:
-        distributed.close()
+        try:
+            # Charge the session's wall-clock hours once, even when it failed.
+            controls.finish(failed=failed)
+        finally:
+            distributed.close()
+    return {**summary, **controls.summary()}
 
 
-def _train(cfg, resume, log, distributed):
+def sidecar_checksum(path):
+    """The SHA-256 a checkpoint's sidecar recorded, when it exists."""
+    sidecar = Path(path).with_name(Path(path).name + '.sha256')
+    if not sidecar.exists():
+        return None
+    return sidecar.read_text(encoding='utf-8').split()[0]
+
+
+class SessionControls:
+    """Retention, export, weekly ledger and session budget for one training run.
+
+    Only rank zero writes; every rank reads the same configuration. The
+    controls never touch the model, optimizer, loader cursor or RNG states, so a
+    session they stop resumes on exactly the counters it left.
+    """
+
+    def __init__(self, cfg, out, clock=None, rank=0):
+        self.cfg = cfg
+        self.out = Path(out)
+        self.clock = clock or time.monotonic
+        self.started = self.clock()
+        self.parts = {kind: 0.0 for kind in CHARGE_KINDS}
+        self.stopped = False
+        self.rank = int(rank)
+        self.label = f'{cfg.profile}-{Path(cfg.bundle).name}-seed{cfg.seed}'
+        owner = self.rank == 0
+        # One writer: only rank zero keeps the index, delivers exports, charges
+        # the ledger and decides where the session stops.
+        self.controller = (WallTimeController(cfg.max_session_minutes, clock=self.clock,
+                                             cap_minutes=cfg.session_cap_minutes)
+                           if cfg.max_session_minutes and owner else None)
+        self.store = (CheckpointStore(out, RetentionPolicy(cfg.retention_keep_last,
+                                                           cfg.retention_keep_best,
+                                                           cfg.retention_keep_every))
+                      if cfg.retention_keep_last and owner else None)
+        self.sink = (ExportSink(directory=cfg.export_dir, command=cfg.export_command,
+                                manifest=cfg.export_manifest)
+                     if (cfg.export_dir or cfg.export_command) and owner else None)
+        self.exported = []
+        self.ledger = None
+        self.snapshot = None
+        if cfg.quota_snapshot:
+            assert cfg.quota_ledger is not None
+            self.snapshot = read_quota_snapshot(cfg.quota_snapshot, format=cfg.quota_format)
+            ledger = WeeklyLedger(cfg.quota_ledger, self.snapshot, readonly=not owner)
+            if owner:
+                ledger.admit(self.label, cfg.session_chunk_hours)
+                admitted = ledger.state['entries'][-1]
+                assert admitted['state'] == 'reserved'
+                self.ledger = ledger
+            else:
+                # Every rank refuses an unfunded stage; only rank zero records it.
+                ledger.check(self.label, cfg.session_chunk_hours)
+
+    def add_time(self, kind, seconds):
+        """Attribute elapsed session seconds; the session is charged once."""
+        self.parts[kind] += max(0.0, float(seconds))
+
+    @property
+    def session_seconds(self):
+        return float(self.clock()) - self.started
+
+    def after_checkpoint(self, path, step, tokens_seen, val_masked_ce=None):
+        """Record, export and prune one written checkpoint, on rank zero."""
+        if self.store is not None:
+            self.store.record(Path(path).name, step, tokens_seen, val_masked_ce)
+        if self.sink is not None:
+            began = self.clock()
+            entry = self.sink.export(path, step=step, tokens_seen=tokens_seen,
+                                     sha256=sidecar_checksum(path))
+            self.add_time('transfer', self.clock() - began)
+            self.exported.append(entry['name'])
+            if self.store is not None:
+                self.store.mark_exported(Path(path).name, entry['delivered'])
+        if self.store is not None:
+            self.store.apply(load_checkpoint)
+        if self.controller is not None:
+            self.controller.mark()
+
+    def should_stop(self):
+        """True when the next checkpoint interval would cross the session budget."""
+        if self.controller is None:
+            return False
+        return self.controller.should_stop(self.controller.interval_seconds())
+
+    def write_progress(self, *, step, tokens_seen, tokens_processed, tokens_scored,
+                       optimizer_steps, checkpoint):
+        """Leave the record a resume reads: counters, checkpoint and budget state."""
+        total = self.session_seconds
+        measured = self.parts['evaluation'] + self.parts['transfer']
+        parts = {'training': max(0.0, total - measured), 'evaluation': self.parts['evaluation'],
+                 'transfer': self.parts['transfer']}
+        state = {
+            'step': step, 'tokens_seen': tokens_seen, 'tokens_processed': tokens_processed,
+            'tokens_scored': tokens_scored, 'optimizer_steps': optimizer_steps,
+            'checkpoint': checkpoint, 'config_hash': config_hash_of(self.cfg),
+            'session_seconds': round(total, 3),
+            'session_seconds_parts': {key: round(value, 3) for key, value in parts.items()},
+            'session_stopped': self.stopped,
+            'max_session_minutes': self.controller.max_minutes if self.controller else None,
+            'provider_session_cap_minutes': (self.controller.cap_minutes if self.controller
+                                              else self.cfg.session_cap_minutes),
+            'quota_remaining_hours': None if self.ledger is None else round(self.ledger.remaining_hours, 6),
+            'quota_window_reset_utc': None if self.snapshot is None else self.snapshot.next_reset_utc,
+            'resume': {'bundle': self.cfg.bundle, 'out': str(self.out), 'resume': str(checkpoint),
+                       'command': ' '.join(shlex.quote(part) for part in (
+                           'python scripts/train_diffusion.py', '--bundle', self.cfg.bundle,
+                           '--out', str(self.out), '--resume', str(Path(self.out) / checkpoint)))},
+        }
+        return write_run_progress(self.out, bundle=self.cfg.bundle, label=self.label, **state)
+
+    def finish(self, failed=False):
+        """Settle the session's quota charge with its training/validation/transfer split."""
+        if self.ledger is None:
+            return None
+        total = self.session_seconds
+        measured = self.parts['evaluation'] + self.parts['transfer']
+        parts = {'training': max(0.0, total - measured), 'evaluation': self.parts['evaluation'],
+                 'transfer': self.parts['transfer']}
+        hours = sum(parts.values()) / 3600.0
+        return self.ledger.settle(self.label, hours, parts={key: value / 3600.0
+                                                           for key, value in parts.items()},
+                                  failed=failed)
+
+    def summary(self):
+        return {'session_stopped': self.stopped, 'session_seconds': round(self.session_seconds, 3),
+                'quota_remaining_hours': (None if self.ledger is None
+                                          else round(self.ledger.remaining_hours, 6)),
+                'retention': None if self.store is None else self.store.summary(),
+                'exported': self.exported}
+
+
+def _train(cfg, resume, log, distributed, controls):
     torch.set_num_threads(cfg.threads)
     device = distributed.device
     if distributed.rank:
@@ -849,6 +1075,7 @@ def _train(cfg, resume, log, distributed):
         distributed.barrier()
 
     checkpoints, losses, val_losses = [], [], []
+    record, evaluated_at = None, None
     for _ in range(step, cfg.steps):
         micro = []
         masked_total, token_total, processed_total = 0, 0, 0
@@ -896,10 +1123,13 @@ def _train(cfg, resume, log, distributed):
                   'optimizer_steps': scheduler.last_epoch,
                   'optimizer_step_skipped': skipped}
         if cfg.eval_every and step % cfg.eval_every == 0 and distributed.rank == 0:
+            began = controls.clock()
             record['val_masked_ce'] = evaluate(cfg, model, vocab, seq_len,
                                           batches=None if cfg.eval_full else cfg.eval_batches,
                                           device=device)
+            controls.add_time('evaluation', controls.clock() - began)
             val_losses.append(record['val_masked_ce'])
+            evaluated_at = step
         distributed.barrier()
         log(json.dumps(record))
         losses.append(record['masked_ce'])
@@ -907,14 +1137,41 @@ def _train(cfg, resume, log, distributed):
             path = out / f'checkpoint-{step:06d}.pt'
             checkpoint(path)
             checkpoints.append(path.name)
-    if not checkpoints or checkpoints[-1] != f'checkpoint-{step:06d}.pt':
-        path = out / f'checkpoint-{step:06d}.pt'
+            if distributed.rank == 0:
+                val = record.get('val_masked_ce') if evaluated_at == step else None
+                controls.after_checkpoint(path, step, tokens_seen, val)
+                controls.write_progress(step=step, tokens_seen=tokens_seen,
+                                        tokens_processed=tokens_processed,
+                                        tokens_scored=tokens_scored,
+                                        optimizer_steps=scheduler.last_epoch,
+                                        checkpoint=path.name)
+            # Every rank must agree where the session ends, or the next step's
+            # collectives would wait on a rank that already left the loop.
+            stop = controls.should_stop() if distributed.rank == 0 else False
+            if cfg.world_size > 1:
+                stop = bool(distributed.loss_sum(torch.tensor(float(stop), device=device)))
+            if stop and step < cfg.steps:
+                controls.stopped = True
+                break
+    final_name = f'checkpoint-{step:06d}.pt'
+    if not checkpoints or checkpoints[-1] != final_name:
+        path = out / final_name
         checkpoint(path)
         checkpoints.append(path.name)
+        if distributed.rank == 0:
+            val = record.get('val_masked_ce') if record is not None and evaluated_at == step else None
+            controls.after_checkpoint(path, step, tokens_seen, val)
+    if distributed.rank == 0:
+        controls.write_progress(step=step, tokens_seen=tokens_seen,
+                                tokens_processed=tokens_processed,
+                                tokens_scored=tokens_scored,
+                                optimizer_steps=scheduler.last_epoch,
+                                checkpoint=final_name)
     return {'config_hash': config_hash, 'params': params, 'metric': 'masked_ce',
             'tokens_processed': tokens_processed, 'tokens_scored': tokens_scored,
             'step': step, 'tokens_seen': tokens_seen, 'losses': losses,
-            'val_masked_ce': val_losses, 'checkpoints': checkpoints}
+            'val_masked_ce': val_losses, 'checkpoints': checkpoints,
+            **controls.summary()}
 
 
 def main(argv=None):
@@ -957,6 +1214,27 @@ def main(argv=None):
                    help='all-blocks shares differentiable clean prefixes across every noisy block')
     p.add_argument('--p1', action='store_true')
     p.add_argument('--verify-hashes', action='store_true')
+    p.add_argument('--retention-keep-last', type=int, default=0,
+                   help='keep the N newest checkpoints; 0 leaves retention off')
+    p.add_argument('--retention-keep-best', type=int, default=1,
+                   help='keep the N lowest val_masked_ce checkpoints scored this run')
+    p.add_argument('--retention-keep-every', type=int, default=0,
+                   help='keep every checkpoint whose step is a multiple of K; 0 disables')
+    p.add_argument('--export-dir', help='directory export sink for retained checkpoints')
+    p.add_argument('--export-command',
+                   help='command export sink; {path}, {sha256}, {name} and {step} are substituted')
+    p.add_argument('--export-manifest',
+                   help='manifest path; defaults to <export-dir>/manifest.json for a directory sink')
+    p.add_argument('--quota-snapshot', help='provider quota snapshot JSON, e.g. weekly-budget.json')
+    p.add_argument('--quota-ledger', help='weekly ledger JSON to charge session hours against')
+    p.add_argument('--session-chunk-hours', type=float, default=0.0,
+                   help='session hours this stage declares against the weekly allowance')
+    p.add_argument('--max-session-minutes', type=float, default=0.0,
+                   help='stop at a checkpoint boundary inside this budget, below the provider cap')
+    p.add_argument('--session-cap-minutes', type=float, default=PROVIDER_SESSION_CAP_MINUTES,
+                   help="the provider's own per-session limit; Kaggle documents 720 minutes")
+    p.add_argument('--quota-format', default='auto',
+                   help="quota snapshot reader: auto, kaggle-weekly or provider-line")
     a = p.parse_args(argv)
     try:
         d1 = D1Config(**json.loads(a.d1_config.read_text())) if a.d1_config else D1Config()
@@ -973,13 +1251,27 @@ def main(argv=None):
                       eps=a.eps, threads=a.threads, device=a.device, amp=a.amp,
                       amp_init_scale=a.amp_init_scale,
                       profile=a.profile, d1=d1, gdn_backend=a.gdn_backend, fused_optimizer=a.fused_optimizer,
-                      world_size=a.world_size, d1_supervision=a.d1_supervision, p1=a.p1, verify_hashes=a.verify_hashes)
+                      world_size=a.world_size, d1_supervision=a.d1_supervision, p1=a.p1, verify_hashes=a.verify_hashes,
+                      retention_keep_last=a.retention_keep_last,
+                      retention_keep_best=a.retention_keep_best,
+                      retention_keep_every=a.retention_keep_every,
+                      export_dir=a.export_dir, export_command=a.export_command,
+                      export_manifest=a.export_manifest,
+                      quota_snapshot=a.quota_snapshot, quota_ledger=a.quota_ledger,
+                      quota_format=a.quota_format,
+                      session_chunk_hours=a.session_chunk_hours,
+                      max_session_minutes=a.max_session_minutes,
+                      session_cap_minutes=a.session_cap_minutes)
     try:
         summary = train(cfg, resume=a.resume)
     except (ValueError, OSError, RuntimeError, FloatingPointError) as error:
         p.exit(2, f'error: {error}\n')
     if cfg.world_size == 1 or int(os.environ.get('RANK', '0')) == 0:
         print(json.dumps({key: value for key, value in summary.items() if key != 'losses'}))
+    if summary.get('session_stopped'):
+        # Distinct from 1 (crash) and 2 (refused): the session stopped itself at
+        # a checkpoint boundary inside its budget and resumes from that file.
+        raise SystemExit(EXIT_SESSION_STOPPED)
 
 
 if __name__ == '__main__':

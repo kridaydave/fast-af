@@ -1,5 +1,6 @@
 import json
 import math
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -7,11 +8,12 @@ import torch
 
 from scripts.build_training_mix import build
 from scripts.prepare_corpus import filehash, write_manifest
-from scripts.train_diffusion import (CHECKPOINT_VERSION, DiffusionLM, MASK_ID, ShardLoader,
-                                     TrainConfig, build_model, build_optimizer,
+from scripts.run_controls import QuotaExceeded
+from scripts.train_diffusion import (CHECKPOINT_VERSION, EXIT_SESSION_STOPPED, DiffusionLM, MASK_ID,
+                                     ShardLoader, TrainConfig, build_model, build_optimizer,
                                      bundle_provenance, diffusion_mask, evaluate,
                                      load_checkpoint, load_manifest, main,
-                                     masked_cross_entropy, save_checkpoint, train)
+                                     masked_cross_entropy, p1_missing, save_checkpoint, train)
 from scripts.train_tokenizer import train as train_tokenizer
 
 SEQ = 8
@@ -287,10 +289,69 @@ def test_p1_refuses_without_prerequisites(tmp_path):
     base = dict(bundle=str(root), out=str(tmp_path / 'run'))
     with pytest.raises(ValueError, match='P1 requested without prerequisites'):
         train(TrainConfig(**base, p1=True), log=lambda *a: None)
-    with pytest.raises(ValueError, match='cumulative GPU budget, checkpoint retention/upload and frozen evaluation protocol'):
+    with pytest.raises(ValueError, match='P1 requested without prerequisites'):
         train(TrainConfig(**base, p1=True, profile='d1', device='cpu'), log=lambda *a: None)
     with pytest.raises(ValueError, match='amp requires device=cuda'):
         train(TrainConfig(**base, amp=True), log=lambda *a: None)
+
+
+def test_p1_prerequisites_name_the_controls_that_still_block(tmp_path):
+    root = make_bundle(tmp_path)
+    base = dict(bundle=str(root), out=str(tmp_path / 'run'), profile='d1', device='cuda',
+                amp=True, eval_full=True, verify_hashes=True, batch_size=8, grad_accum=8,
+                steps=5, warmup=1, checkpoint_every=5, seed=1)
+    missing = p1_missing(TrainConfig(**base))
+    assert missing == ['checkpoint retention (--retention-keep-last)',
+                       'checkpoint export sink (--export-dir or --export-command)',
+                       'weekly quota ledger (--quota-snapshot, --quota-ledger, --session-chunk-hours)',
+                       'wall-time controller (--max-session-minutes below the provider '
+                       'session cap)',
+                       'frozen evaluation protocol is pending']
+    configured = p1_missing(replace(TrainConfig(**base), retention_keep_last=3,
+                                    export_dir=str(tmp_path / 'export'),
+                                    quota_snapshot='snapshot.json', quota_ledger='ledger.json',
+                                    session_chunk_hours=2.0, max_session_minutes=90.0))
+    assert configured == ['frozen evaluation protocol is pending']
+
+
+def test_p1_controls_configured_but_cpu_still_refused(tmp_path):
+    root = make_bundle(tmp_path)
+    cfg = TrainConfig(bundle=str(root), out=str(tmp_path / 'run'), profile='d1', device='cpu',
+                      amp=False, eval_full=True, verify_hashes=True, batch_size=8, grad_accum=8,
+                      steps=5, warmup=1, checkpoint_every=5, seed=1, p1=True,
+                      retention_keep_last=3, export_dir=str(tmp_path / 'export'),
+                      quota_snapshot='snapshot.json', quota_ledger='ledger.json',
+                      session_chunk_hours=2.0, max_session_minutes=90.0)
+    with pytest.raises(ValueError, match='P1 requested without prerequisites.*device=cuda'):
+        train(cfg, log=lambda *a: None)
+    assert not (tmp_path / 'run').exists() or not list((tmp_path / 'run').glob('checkpoint-*.pt'))
+
+
+def test_control_settings_are_validated_before_training(tmp_path):
+    root = make_bundle(tmp_path)
+    base = dict(bundle=str(root), out=str(tmp_path / 'run'), steps=5, warmup=1,
+                checkpoint_every=5, seed=1)
+    with pytest.raises(ValueError, match='retention needs --retention-keep-last'):
+        train(TrainConfig(**base, retention_keep_every=5), log=lambda *a: None)
+    with pytest.raises(ValueError, match='one export sink, not both'):
+        train(TrainConfig(**base, export_dir=str(tmp_path / 'e'),
+                          export_command='cp {path} .'), log=lambda *a: None)
+    with pytest.raises(ValueError, match='command must name the checkpoint as .path.'):
+        train(TrainConfig(**base, export_command='cp file .',
+                          export_manifest=str(tmp_path / 'm.json')), log=lambda *a: None)
+    with pytest.raises(ValueError, match='unknown quota snapshot format'):
+        train(TrainConfig(**base, quota_format='colab-daily'), log=lambda *a: None)
+    with pytest.raises(ValueError, match='needs both --quota-snapshot and --quota-ledger'):
+        train(TrainConfig(**base, quota_snapshot=str(tmp_path / 'q.json')), log=lambda *a: None)
+    with pytest.raises(ValueError, match='provider session cap'):
+        train(TrainConfig(**base, max_session_minutes=720.0), log=lambda *a: None)
+    with pytest.raises(ValueError, match='below the 60-minute provider session cap'):
+        train(TrainConfig(**base, max_session_minutes=61.0, session_cap_minutes=60.0),
+              log=lambda *a: None)
+    with pytest.raises(ValueError, match='must cover --max-session-minutes'):
+        train(TrainConfig(**base, quota_snapshot=str(tmp_path / 'q.json'),
+                          quota_ledger=str(tmp_path / 'l.json'), session_chunk_hours=0.5,
+                          max_session_minutes=60.0), log=lambda *a: None)
 
 
 REAL_BUNDLE = Path('/home/kriday/Code/AI/fast-af-boi/artifacts/training-v1/final')
@@ -636,3 +697,194 @@ def test_d1_cuda_amp_checkpoint_resume(tmp_path):
     assert a['rng']['cuda'] is not None and b['rng']['cuda'] is not None
     for name in a['model']:
         torch.testing.assert_close(a['model'][name], b['model'][name], rtol=1e-3, atol=5e-4, msg=name)
+
+
+class FakeClock:
+    """A monotonic clock that advances a fixed amount on every reading."""
+
+    def __init__(self, tick=1.0):
+        self.tick, self.now = float(tick), 0.0
+
+    def __call__(self):
+        self.now += self.tick
+        return self.now
+
+
+def quota_snapshot(tmp_path, used_hours=0.0, allowed_hours=30.0, name='weekly.json'):
+    path = tmp_path / name
+    path.write_text(json.dumps({
+        'status': 'CURRENT_BUDGET_POLICY', 'weekly_allowance_hours': allowed_hours,
+        'snapshot': {'checked_utc': '2026-12-04T00:00:00+00:00', 'allowed_weekly_hours': allowed_hours,
+                     'used_this_week_hours': used_hours, 'provider_reserved_hours': 0.0,
+                     'next_reset_utc': '2026-12-11T00:00:00+00:00'}}))
+    return path
+
+
+def test_atomic_checkpoint_write_leaves_no_readable_checkpoint(tmp_path, monkeypatch):
+    import scripts.train_diffusion as trainer
+
+    path = tmp_path / 'checkpoint-000001.pt'
+
+    def payload(value):
+        state = {key: key for key in ('model', 'optimizer', 'scheduler', 'scaler', 'loader',
+                                      'step', 'tokens_seen', 'config_hash', 'provenance', 'rng',
+                                      'library_versions', 'tokens_processed', 'tokens_scored')}
+        return {'format_version': CHECKPOINT_VERSION, 'value': value, **state}
+
+    save_checkpoint(path, payload(1))
+    assert load_checkpoint(path)['value'] == 1
+
+    def broken_save(payload, stream, *args, **kwargs):
+        stream.write(b'partial-garbage that is not a checkpoint')
+        raise OSError('simulated crash during checkpoint write')
+
+    monkeypatch.setattr(trainer.torch, 'save', broken_save)
+    with pytest.raises(OSError, match='simulated crash'):
+        save_checkpoint(path, payload(2))
+    monkeypatch.undo()
+
+    assert load_checkpoint(path)['value'] == 1
+    leftover = path.with_name(path.name + '.tmp')
+    assert leftover.exists() and leftover.stat().st_size < path.stat().st_size
+    with pytest.raises(ValueError, match='non-checkpoint file'):
+        load_checkpoint(leftover)
+
+
+def test_session_budget_stops_at_checkpoint_boundary_and_resumes_exactly(tmp_path):
+    root = make_bundle(tmp_path)
+    common = dict(bundle=str(root), steps=6, warmup=5, checkpoint_every=3, eval_every=3,
+                  eval_batches=1, batch_size=8, lr=1e-3, seed=3)
+    full = train(TrainConfig(out=str(tmp_path / 'full'), **common), log=lambda *a: None)
+    capped = train(TrainConfig(out=str(tmp_path / 'capped'), **common, max_session_minutes=0.02),
+                   log=lambda *a: None, clock=FakeClock())
+    assert capped['session_stopped'] is True and capped['step'] == 3
+    assert capped['tokens_seen'] == 3 * 8 * SEQ
+    progress = json.loads((tmp_path / 'capped' / 'run-progress.json').read_text())
+    assert progress['session_stopped'] is True and progress['step'] == 3
+    assert progress['checkpoint'] == 'checkpoint-000003.pt'
+    assert progress['provider_session_cap_minutes'] == 720.0
+    assert progress['session_seconds'] > 0 and progress['session_seconds_parts']['evaluation'] > 0
+    assert progress['resume']['resume'] == progress['checkpoint']
+
+    before = load_checkpoint(tmp_path / 'full' / 'checkpoint-000003.pt')
+    stopped = load_checkpoint(tmp_path / 'capped' / 'checkpoint-000003.pt')
+    assert stopped['loader'] == before['loader'] and stopped['scheduler'] == before['scheduler']
+    assert stopped['tokens_seen'] == before['tokens_seen'] == 3 * 8 * SEQ
+    assert stopped['tokens_processed'] == before['tokens_processed']
+    assert stopped['tokens_scored'] == before['tokens_scored']
+    for name in before['model']:
+        torch.testing.assert_close(before['model'][name], stopped['model'][name], msg=name)
+
+    resumed = train(TrainConfig(out=str(tmp_path / 'resumed'), **common),
+                    resume=tmp_path / 'capped' / 'checkpoint-000003.pt', log=lambda *a: None)
+    assert resumed['session_stopped'] is False
+    assert resumed['step'] == full['step'] == 6
+    for key in ('tokens_seen', 'tokens_processed', 'tokens_scored'):
+        assert resumed[key] == full[key]
+    assert resumed['losses'] == full['losses'][3:]
+    assert resumed['val_masked_ce'] == full['val_masked_ce'][1:]
+    a = load_checkpoint(tmp_path / 'full' / 'checkpoint-000006.pt')
+    b = load_checkpoint(tmp_path / 'resumed' / 'checkpoint-000006.pt')
+    assert a['loader'] == b['loader'] and a['scheduler'] == b['scheduler']
+    assert a['rng']['python'] == b['rng']['python']
+    assert torch.equal(a['rng']['torch'], b['rng']['torch'])
+    assert all(torch.equal(a['model'][k], b['model'][k]) for k in a['model'])
+    done = json.loads((tmp_path / 'resumed' / 'run-progress.json').read_text())
+    assert done['session_stopped'] is False and done['step'] == 6
+
+
+def test_retention_and_export_keep_exactly_the_intended_files(tmp_path):
+    root = make_bundle(tmp_path)
+    export = tmp_path / 'export'
+    cfg = TrainConfig(bundle=str(root), out=str(tmp_path / 'run'), steps=6, warmup=1,
+                      checkpoint_every=2, eval_every=2, eval_batches=1, batch_size=8, lr=1e-3,
+                      seed=4, retention_keep_last=1, retention_keep_best=0, export_dir=str(export))
+    summary = train(cfg, log=lambda *a: None)
+    assert summary['retention'] == {'kept': ['checkpoint-000006.pt'],
+                                    'pruned': ['checkpoint-000002.pt', 'checkpoint-000004.pt']}
+    assert sorted(path.name for path in (tmp_path / 'run').glob('checkpoint-*.pt')) == [
+        'checkpoint-000006.pt']
+    assert sorted(path.name for path in (tmp_path / 'run').glob('checkpoint-*.sha256')) == [
+        'checkpoint-000006.pt.sha256']
+    index = json.loads((tmp_path / 'run' / 'retention.json').read_text())
+    assert [entry['name'] for entry in index['entries']] == ['checkpoint-000006.pt']
+    assert [entry['name'] for entry in index['pruned']] == [
+        'checkpoint-000002.pt', 'checkpoint-000004.pt']
+    manifest = json.loads((export / 'manifest.json').read_text())
+    assert summary['exported'] == [entry['name'] for entry in manifest['entries']]
+    assert [entry['step'] for entry in manifest['entries']] == [2, 4, 6]
+    assert all(entry['delivered'] for entry in manifest['entries'])
+    assert manifest['entries'][-1]['sha256'] == filehash(export / 'checkpoint-000006.pt')
+    assert not list((tmp_path / 'run').glob('*.tmp')) and not list(export.glob('*.tmp'))
+
+
+def test_quota_ledger_refuses_a_stage_over_budget_and_charges_a_session(tmp_path):
+    root = make_bundle(tmp_path)
+    common = dict(bundle=str(root), steps=2, warmup=1, checkpoint_every=2, eval_every=0,
+                  batch_size=8, lr=1e-3, seed=6)
+    tight = quota_snapshot(tmp_path, used_hours=29.9, name='tight.json')
+    refused = TrainConfig(out=str(tmp_path / 'refused'), **common,
+                          quota_snapshot=str(tight), quota_ledger=str(tmp_path / 'refused.json'),
+                          session_chunk_hours=0.5, max_session_minutes=10.0)
+    with pytest.raises(QuotaExceeded, match='exceeds the 0.1000 h left'):
+        train(refused, log=lambda *a: None)
+    assert not list((tmp_path / 'refused').glob('checkpoint-*.pt'))
+    refused_ledger = json.loads((tmp_path / 'refused.json').read_text())
+    assert [entry['state'] for entry in refused_ledger['entries']] == ['refused']
+    assert refused_ledger['remaining_hours'] == pytest.approx(0.1)
+
+    roomy = quota_snapshot(tmp_path, used_hours=1.0, name='roomy.json')
+    charged = TrainConfig(out=str(tmp_path / 'charged'), **common,
+                          quota_snapshot=str(roomy), quota_ledger=str(tmp_path / 'charged.json'),
+                          session_chunk_hours=0.5, max_session_minutes=10.0)
+    summary = train(charged, log=lambda *a: None)
+    ledger = json.loads((tmp_path / 'charged.json').read_text())
+    assert [entry['state'] for entry in ledger['entries']] == ['charged']
+    assert ledger['entries'][0]['kind'] == 'training'
+    assert ledger['window'] == '2026-12-11T00:00:00+00:00'
+    assert 0.0 < ledger['entries'][0]['hours'] < 0.5
+    assert summary['quota_remaining_hours'] == pytest.approx(30.0 - 1.0 - ledger['entries'][0]['hours'])
+    assert set(ledger['entries'][0]['parts']) == {'training', 'evaluation', 'transfer'}
+
+
+def test_cli_session_budget_exits_three(tmp_path, capsys):
+    root = make_bundle(tmp_path)
+    with pytest.raises(SystemExit) as exit_info:
+        main(['--bundle', str(root), '--out', str(tmp_path / 'cli'), '--steps', '4', '--warmup', '1',
+              '--batch-size', '4', '--checkpoint-every', '2', '--eval-every', '2',
+              '--eval-batches', '1', '--max-session-minutes', '0.0001'])
+    assert exit_info.value.code == EXIT_SESSION_STOPPED == 3
+    progress = json.loads((tmp_path / 'cli' / 'run-progress.json').read_text())
+    assert progress['session_stopped'] is True and progress['step'] == 2
+    assert (tmp_path / 'cli' / 'checkpoint-000002.pt').exists()
+    assert json.loads(capsys.readouterr().out.strip().splitlines()[-1])['session_stopped'] is True
+
+
+def test_provider_line_ledger_charges_a_colab_session_without_a_gpu(tmp_path):
+    root = make_bundle(tmp_path)
+    quota = tmp_path / 'quota-colab.json'
+    quota.write_text(json.dumps({
+        'schema': 'provider-quota/v1', 'provider': 'colab', 'unit': 'Colab session wall-clock hours',
+        'allowed_hours': 4.0, 'used_hours': 0.5, 'next_reset_utc': '2026-12-05T00:00:00+00:00'}))
+    cfg = TrainConfig(bundle=str(root), out=str(tmp_path / 'run'), steps=2, warmup=1,
+                      checkpoint_every=2, eval_every=0, batch_size=8, lr=1e-3, seed=8,
+                      quota_snapshot=str(quota), quota_ledger=str(tmp_path / 'colab-ledger.json'),
+                      session_chunk_hours=3.5, max_session_minutes=200.0,
+                      session_cap_minutes=240.0)
+    summary = train(cfg, log=lambda *a: None)
+    ledger = json.loads((tmp_path / 'colab-ledger.json').read_text())
+    assert ledger['provider'] == 'colab' and ledger['unit'] == 'Colab session wall-clock hours'
+    assert ledger['snapshot_format'] == 'provider-line'
+    assert [entry['state'] for entry in ledger['entries']] == ['charged']
+    assert summary['quota_remaining_hours'] == pytest.approx(3.5 - ledger['entries'][0]['hours'])
+    progress = json.loads((tmp_path / 'run' / 'run-progress.json').read_text())
+    assert progress['provider_session_cap_minutes'] == 240.0
+
+    with pytest.raises(ValueError, match='holds .colab. .Colab session wall-clock hours.'):
+        train(replace(cfg, out=str(tmp_path / 'second'), quota_snapshot=str(quota_tight(tmp_path))),
+              log=lambda *a: None)
+
+
+def quota_tight(tmp_path):
+    """A Kaggle weekly reading, to prove two providers never share one ledger."""
+    return quota_snapshot(tmp_path, used_hours=1.0, name='weekly-other.json')
