@@ -61,10 +61,22 @@ def test_unknown_policy_is_refused_before_any_model_is_built(monkeypatch):
                          config_path=audit_decode.DEFAULT_CONFIG)
 
 
-def test_policy_from_the_wrong_backend_family_is_refused():
-    with pytest.raises(ValueError, match="belongs to backend"):
+def test_a_model_with_no_runnable_policy_is_refused():
+    with pytest.raises(ValueError, match="none of the requested policies"):
         audit_decode.run(["smollm2-135m"], ["greedy-baseline-v0"],
                          config_path=audit_decode.DEFAULT_CONFIG)
+
+
+def test_a_policy_for_another_backend_is_skipped_on_the_record(monkeypatch):
+    fake_backend(monkeypatch, "    return corrupted\n", [11, 92, 763, 12])
+    doc = audit_decode.run(["smoldlm-144m"],
+                           ["greedy-baseline-v0", "ar-greedy-v0"],
+                           config_path=audit_decode.DEFAULT_CONFIG,
+                           max_new_tokens=4, limit_prompts=1)
+    assert [run["policy"]["name"] for run in doc["runs"]] == ["greedy-baseline-v0"]
+    assert doc["skipped"] == [{"model": "smoldlm-144m", "policy": "ar-greedy-v0",
+                               "reason": ("policy belongs to backend 'hf', "
+                                          "model row is 'custom'")}]
 
 
 def test_row_that_declares_no_policy_is_refused():

@@ -47,7 +47,7 @@ import yaml
 
 from .decode_policy import (POLICY_VERSION, check_row, names as policy_names,
                             probe_settings_from_backend, resolve)
-from .degeneration import BARS, VERDICTS, aggregate, measure_case
+from .degeneration import BARS, aggregate, measure_case
 
 SCHEMA = "decode-audit/v1"
 ROOT = Path(__file__).resolve().parents[1]
@@ -210,6 +210,7 @@ def run_arm(row: dict, policy: dict, prompt_set: dict, max_new_tokens: int,
         "policy": {
             "policy_version": policy["policy_version"],
             "policy_id": policy["policy_id"],
+            "name": policy["name"],
             "policy_sha256": policy["policy_sha256"],
             "description": policy["description"],
             "settings": settings,
@@ -225,6 +226,9 @@ def run_arm(row: dict, policy: dict, prompt_set: dict, max_new_tokens: int,
         "policy_applied": applied,
         "timing": {
             "tokens_emitted": rollup["tokens_emitted"],
+            "tokens_emitted_per_case": [case["tokens_emitted"]
+                                        for case in cases],
+            "stop_reasons": [case["stop_reason"] for case in cases],
             "passes": rollup["passes"],
             "tokens_per_pass": rollup["tokens_per_pass"],
             "fallback_commits": rollup["fallback_commits"],
@@ -264,6 +268,7 @@ def _provenance(ref: str | None) -> dict:
         "cuda": torch.version.cuda,
         "device_count": torch.cuda.device_count(),
         "packages": packages,
+        "audit_source_sha256": _digest(Path(__file__).read_bytes()),
     }
 
 
@@ -288,6 +293,7 @@ def run(models: list[str], policies: list[str], *, config_path: Path,
         prompt_set["prompts"] = prompt_set["prompts"][:limit_prompts]
     rows = [load_row(config_path, model_id) for model_id in models]
     arms = []
+    skipped = []
     for row, _common in rows:
         declared = check_row(row)
         if declared is None:
@@ -295,8 +301,23 @@ def run(models: list[str], policies: list[str], *, config_path: Path,
                 f"{row['id']}: the roster row declares no decode_policy, so "
                 "there is nothing to audit it against; declare one in "
                 f"{config_path.name} first")
+        matched = 0
         for name in policies or [declared["name"]]:
+            # resolve() is strict about the backend family; an arm this model
+            # cannot run is skipped on the record rather than silently dropped
+            entry = resolve(name)
+            if entry["backend"] != row["backend"]:
+                skipped.append({"model": row["id"], "policy": name,
+                                "reason": (f"policy belongs to backend "
+                                           f"{entry['backend']!r}, model row "
+                                           f"is {row['backend']!r}")})
+                continue
             arms.append((row, resolve(name, row["backend"])))
+            matched += 1
+        if not matched:
+            raise ValueError(
+                f"{row['id']}: none of the requested policies runs on its "
+                f"{row['backend']!r} backend")
     doc = {
         "schema": SCHEMA,
         "prompt_set": {
@@ -313,6 +334,7 @@ def run(models: list[str], policies: list[str], *, config_path: Path,
         "policy_version": POLICY_VERSION,
         "declared_policies": policy_names(),
         "provenance": _provenance(ref),
+        "skipped": skipped,
         "runs": [],
     }
     for row, policy in arms:
@@ -336,6 +358,16 @@ def metric_definitions() -> dict:
                     "when rep4 <= 0.10 and soup <= 0.15; else between (code "
                     "cases only)"),
     }
+
+
+def write_results(doc: dict, path: str | Path) -> tuple[Path, str]:
+    """Write the results document verbatim and return (path, its sha256)."""
+    payload = yaml.safe_dump(doc, sort_keys=False, allow_unicode=True,
+                             width=1000)
+    out = Path(path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(payload)
+    return out, _digest(payload.encode("utf-8"))
 
 
 def summary_lines(doc: dict) -> list[str]:
@@ -389,19 +421,13 @@ def main(argv: list[str] | None = None) -> int:
     doc = run(models, policies, config_path=Path(args.config),
               max_new_tokens=args.max_new_tokens, seed=args.seed,
               limit_prompts=args.limit_prompts, ref=args.ref)
-    payload = yaml.safe_dump(doc, sort_keys=False, allow_unicode=True,
-                             width=1000)
-    out = Path(args.out)
-    out.write_text(payload)
-    doc_sha = _digest(payload.encode("utf-8"))
+    out, doc_sha = write_results(doc, args.out)
     for line in summary_lines(doc):
         print(line)
     print(f"results written to {out} (yaml sha256 {doc_sha})")
     if args.print_yaml:
-        print("=== BEGIN decode-audit YAML ===")
-        sys.stdout.write(payload)
-        if not payload.endswith("\n"):
-            print()
+        print(f"=== BEGIN decode-audit YAML (sha256 {doc_sha}) ===")
+        sys.stdout.write(out.read_text())
         print(f"=== END decode-audit YAML (sha256 {doc_sha}) ===")
     return 0
 
