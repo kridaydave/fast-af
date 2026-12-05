@@ -536,7 +536,18 @@ def load_smoldlm(repo: str, block_size: int, steps: int, confidence: float,
         raise ValueError("device must be cpu or cuda")
     if device == "cuda" and not torch.cuda.is_available():
         raise ValueError("CUDA was requested but is not available")
-    mod_path = hf_hub_download(repo, "modeling_smoldlm.py")
+    # `repo` is a Hub id, or a local snapshot directory when the weights arrive
+    # read-only from a mount (a Kaggle dataset input). Both read the same files;
+    # only the fetch differs, and the source hash below still names the code.
+    local = Path(repo)
+    if local.is_dir():
+        mod_path = str(local / "modeling_smoldlm.py")
+        if not Path(mod_path).is_file():
+            raise ValueError(
+                f"{repo} is a directory but not a smoldlm snapshot: "
+                f"modeling_smoldlm.py is missing from {local}")
+    else:
+        mod_path = hf_hub_download(repo, "modeling_smoldlm.py")
     source_hash = hashlib.sha256(Path(mod_path).read_bytes()).hexdigest()
     if warm_batch and source_hash != "a366731ca477d1edb6217838c4f32d5468aaf85a6c4a4b89215abf91192f7dec":
         raise ValueError("warm_batch requires the validated smoldlm source from revision 64f1177; upstream code changed")
@@ -669,5 +680,8 @@ def load_smoldlm(repo: str, block_size: int, steps: int, confidence: float,
     # for tests and the profiling script; the loop itself never touches it
     backend.model = model
     backend.device = dev
+    # recorded so a decode audit can read the effective dtype back off the
+    # live backend and compare it to its frozen policy (bench/decode_policy.py)
+    backend.dtype = dtype
     backend.model_source_sha256 = source_hash
     return backend
