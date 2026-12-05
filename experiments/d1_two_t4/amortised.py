@@ -1,0 +1,228 @@
+#!/usr/bin/env python3
+"""Measure the amortised rate of the compiled D1 configuration as its own named run.
+
+The frozen gate pools over a six-update window, and the compiled lever pays a
+one-time compile inside that window. That makes the gate's number the right judge of
+a steady-state claim and the wrong instrument for a lever whose whole benefit is
+amortised: the same code measures 3.68x on timed compute and reports below the stop
+because the window contains a cost a training run pays once.
+
+This run is a **second, named configuration** with no threshold attached. It measures
+`guard` and `compiled` over **24 timed updates** instead of six, so the one-time cost
+is amortised over four times the work, and it reports:
+
+- each condition's wall and steady-window rates with the update count they cover,
+- the timed and untimed seconds, so the one-time cost stays visible rather than hidden
+  inside a rate,
+- the ratio between the two conditions, which is the lever's size, and
+- `clears_stop: null` on every row: **no bar is attached to this configuration.** A bar
+  needs a baseline for this recipe before it can have one, and choosing it is not this
+  run's to do.
+
+Caps are stated for this configuration and are not the frozen gate's: 900 s per timed
+condition, 420 s for the compile, inside a 2,400 s job budget. Thresholds, tolerance
+and the six-update gate are untouched and are not reproduced here.
+"""
+from __future__ import annotations
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from experiments.d1_two_t4.qualify import (SCHEMA, SOURCE, child, kill_process_tree,
+                                           load_manifest, bundle_vocab)
+
+CONFIGURATION = 'compiled-amortised/v1'
+TIMED_UPDATES = 24           # 3 windows of 8, against the frozen gate's 6
+PHASE_CAPS = {'hardware': 60, 'compile': 420, 'guard': 900, 'compiled': 900}
+JOB_CAP = 2400
+WARMUP_UPDATES = 1
+WINDOWS = 3
+UPDATES_PER_WINDOW = 8
+
+
+def phase(out, rows, name, argv, cap, started, extra_env=None):
+    """Run one bounded child and retain its log even when it is killed."""
+    remaining = JOB_CAP - (time.monotonic() - started)
+    if remaining < cap:
+        rows.append({'phase': name, 'status': 'NOT_TRIED_BUDGET', 'remaining_seconds': remaining})
+        (out/'phases.json').write_text(json.dumps(rows, indent=2) + '\n')
+        return 125
+    env = dict(os.environ, CUBLAS_WORKSPACE_CONFIG=':4096:8', OMP_NUM_THREADS='1',
+               **(extra_env or {}))
+    begin = time.monotonic()
+    with (out/f'{name}.log').open('w') as log:
+        proc = subprocess.Popen([sys.executable, '-u', *argv], stdout=log,
+                                stderr=subprocess.STDOUT, cwd=SOURCE,
+                                start_new_session=True, env=env)
+        try:
+            code = proc.wait(timeout=cap)
+        except subprocess.TimeoutExpired:
+            kill_process_tree(proc.pid)
+            code = 124
+        except BaseException:
+            kill_process_tree(proc.pid)
+            raise
+    row = {'phase': name, 'status': 'PASS' if code == 0 else 'FAIL', 'exit_code': code,
+           'seconds': time.monotonic() - begin, 'cap_seconds': cap}
+    rows.append(row)
+    (out/'phases.json').write_text(json.dumps(rows, indent=2) + '\n')
+    print(json.dumps(row), flush=True)
+    return code
+
+
+def condition_row(name, benchmark, seconds_including_untimed):
+    """One condition's both poolings, its update count, and its lever ratio inputs."""
+    windows = benchmark['windows']
+    timed = benchmark.get('timed_seconds') or sum(w['seconds'] for w in windows)
+    processed = sum(w['processed'] for w in windows)
+    warmup = benchmark.get('warmup_seconds') or 0.0
+    steady = (sum(w['processed']/w['seconds'] for w in windows) / len(windows))
+    row = {
+        'name': name, 'status': 'PASS', 'timed_updates': len(windows) * UPDATES_PER_WINDOW,
+        'processed_tokens': processed,
+        'timed_seconds': timed, 'warmup_seconds': warmup,
+        'untimed_seconds': seconds_including_untimed - timed - warmup,
+        'processed_input_tokens_per_second_wall': processed / timed,
+        'processed_input_tokens_per_second_steady_windows': steady,
+        'peak_allocated_bytes_per_device': max(w['peak_allocated_per_rank'] for w in windows),
+        'peak_reserved_bytes_per_device': max(w['peak_reserved_per_rank'] for w in windows),
+        'timed_seconds_per_update': timed / (len(windows) * UPDATES_PER_WINDOW),
+        'clears_stop': None,
+        'gate_verdict': 'named configuration: no threshold attached',
+        'updates': [{'window': w['window'], 'seconds': w['seconds'],
+                     'stage_seconds': u.get('stage_seconds'),
+                     'compute_seconds': u.get('compute_seconds'),
+                     'step_seconds': u.get('step_seconds')}
+                    for w in windows for u in w.get('updates', [])],
+        'fx_cache': benchmark.get('fx_cache'),
+    }
+    return row
+
+
+def run(bundle, out, micro, backend, reference=False):
+    out = Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    started = time.monotonic()
+    rows, phases = [], []
+    result = {'schema': SCHEMA, 'configuration': CONFIGURATION, 'status': 'RUNNING',
+              'timed_updates': TIMED_UPDATES, 'warmup_updates': WARMUP_UPDATES,
+              'thresholds': None,
+              'note': ('named configuration with no threshold attached: it measures how the '
+                       'compiled lever amortises over 24 timed updates, and it is not the '
+                       'frozen six-update gate')}
+    cache = out/'inductor-cache'
+    cache.mkdir(parents=True, exist_ok=True)
+    env = {'TORCHINDUCTOR_FX_GRAPH_CACHE': '1', 'TORCHINDUCTOR_CACHE_DIR': str(cache)}
+    try:
+        meta = load_manifest(bundle, verify_hashes=True)
+        if meta['seq_len'] != 1024 or bundle_vocab(bundle) != 32000:
+            raise ValueError('amortised run requires context 1024 and the 32000-token vocabulary')
+        result['bundle'] = {'verified_hashes': True, 'seq_len': meta['seq_len'], 'vocab': 32000}
+        common = ['-m', 'experiments.d1_two_t4.qualify', '--phase', 'hardware', '--out', str(out)]
+        phase(out, phases, 'hardware', common, PHASE_CAPS['hardware'], started)
+        hardware = json.loads((out/'hardware.json').read_text())
+        result['device'] = {'names': [d['name'] for d in hardware['devices']],
+                            'capabilities': [list(d['capability']) for d in hardware['devices']],
+                            't4': all(d['name'] == 'Tesla T4' and tuple(d['capability']) == (7, 5)
+                                      for d in hardware['devices'])}
+        if not result['device']['t4'] and not reference:
+            raise RuntimeError(f"device is {result['device']['names'][0]}, not a Tesla T4")
+        if backend is None:
+            backend = 'chunk-tc' if hardware.get('tensorcore_bmm') else 'chunk'
+        common_run = ['--bundle', str(bundle), '--world-size', '1', '--micro', str(micro),
+                      '--backend', backend, '--fused', '--supervision', 'all-blocks',
+                      '--warmup', str(WARMUP_UPDATES), '--windows', str(WINDOWS),
+                      '--window-updates', str(UPDATES_PER_WINDOW)]
+        if reference:
+            common_run.append('--reference-device')
+        conditions = []
+        for name, extra, cap, phase_env in (
+                ('guard', ['--staging', 'guarded'], PHASE_CAPS['guard'], None),
+                ('compiled', ['--staging', 'guarded', '--compile', '--compile-mode', 'default'],
+                 PHASE_CAPS['compiled'], env)):
+            if name == 'compiled':
+                # Pay Inductor in its own bounded phase first, into the same cache directory
+                # the timed process then reads.
+                compile_argv = [str(SOURCE/'scripts'/'benchmark_d1_parallel.py'),
+                                '--bundle', str(bundle), '--out', str(out/'compile-compiled.json'),
+                                '--world-size', '1', '--micro', str(micro), '--backend', backend,
+                                '--fused', '--supervision', 'all-blocks', '--staging', 'guarded',
+                                '--compile-only', '--compile-mode', 'default']
+                if reference:
+                    compile_argv.append('--reference-device')
+                code = phase(out, phases, 'compile-compiled', compile_argv,
+                             PHASE_CAPS['compile'], started, env)
+                if code != 0:
+                    conditions.append({'name': 'compiled', 'status': 'COMPILE_FAILED',
+                                       'exit_code': code,
+                                       'reason': 'the compile phase did not finish inside its '
+                                                 '420 s budget; nothing was extended'})
+                    break
+            path = out/f'{name}.json'
+            path.unlink(missing_ok=True)
+            argv = [str(SOURCE/'scripts'/'benchmark_d1_parallel.py'), *common_run,
+                    '--out', str(path), '--wall-cap', str(cap - 30), *extra]
+            begin = time.monotonic()
+            code = phase(out, phases, name, argv, cap, started, phase_env)
+            elapsed = time.monotonic() - begin
+            if code != 0 or not path.exists():
+                conditions.append({'name': name, 'status': 'NOT_TRIED_BUDGET' if code == 125
+                                   else 'FAIL', 'exit_code': code})
+                break
+            conditions.append(condition_row(name, json.loads(path.read_text()), elapsed))
+        result['conditions'] = conditions
+        if (len(conditions) == 2 and conditions[0]['status'] == 'PASS'
+                and conditions[1]['status'] == 'PASS'):
+            guard, compiled = conditions
+            per_update = guard['timed_seconds_per_update'] / compiled['timed_seconds_per_update']
+            steady = (compiled['processed_input_tokens_per_second_steady_windows']
+                      / guard['processed_input_tokens_per_second_steady_windows'])
+            result['lever'] = {'timed_seconds_per_update_guard': guard['timed_seconds_per_update'],
+                               'timed_seconds_per_update_compiled': compiled['timed_seconds_per_update'],
+                               'speedup_timed_per_update': per_update,
+                               'speedup_steady_windows': steady,
+                               'peak_ratio': (compiled['peak_allocated_bytes_per_device']
+                                              / guard['peak_allocated_bytes_per_device'])}
+            result['status'] = 'MEASURED'
+        elif any(row['status'] != 'PASS' for row in conditions):
+            result['status'] = conditions[-1]['status']
+        else:
+            result['status'] = 'PARTIAL'
+    except BaseException as error:
+        import traceback
+        result.update(status='FAIL', error=str(error), failure=type(error).__name__)
+        (out/'failure.txt').write_text(traceback.format_exc())
+        print(traceback.format_exc(), flush=True)
+    finally:
+        result['wall_seconds'] = time.monotonic() - started
+        result['phases'] = phases
+        (out/'amortised.json').write_text(json.dumps(result, indent=2) + '\n')
+        print('AMORTISED:', json.dumps({k: result.get(k) for k in
+                                        ('status', 'timed_updates', 'lever')}, sort_keys=True),
+              flush=True)
+        print('EVIDENCE JSON:', out/'amortised.json', flush=True)
+    return result
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--bundle', type=Path, required=True)
+    parser.add_argument('--out', type=Path, required=True)
+    parser.add_argument('--micro', type=int, default=2)
+    parser.add_argument('--backend', choices=('chunk', 'chunk-tc'), default=None)
+    parser.add_argument('--reference-device', action='store_true',
+                        help='record a non-T4 host as a separate configuration; nothing here '
+                             'clears the frozen 6,000 T4 stop either way')
+    args = parser.parse_args(argv)
+    result = run(args.bundle, args.out, args.micro, args.backend, args.reference_device)
+    return 0 if result['status'] == 'MEASURED' else 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

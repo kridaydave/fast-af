@@ -1,0 +1,270 @@
+{
+ "absent": [
+  {
+   "bucket": "code",
+   "dataset_repo": "bigcode/the-stack-dedup",
+   "license": "other; per-file permissive licenses retained from source",
+   "reason": "gated on Hugging Face; the build device holds no HF read token and no account has accepted the dataset terms, so no bytes were read. No ungated substitute was used: see docs/TRAINING_DATA.md for the candidates and why each fails the lock's shape (attribution, licence, or bounded Python prefix).",
+   "revision": "17cad72c886a2858e08d4c349a00d6466f54df63"
+  }
+ ],
+ "blocked": {
+  "command": "python scripts/build_training_mix.py --prepared artifacts/training-v1/prepared --tokenizer-dir artifacts/training-v1/tokenizer --output artifacts/training-v1/final --train-tokens 100000000 --validation-tokens 1000000 --seq-len 1024",
+  "error": "error: insufficient unique source tokens (no repetition allowed): {'code': {'available': 0, 'required': 49991680}}",
+  "exit_code": 2
+ },
+ "labels": {
+  "pipeline_counts": "MEASURED by prepare_corpus.py, copied from its manifest",
+  "token_counts": "MEASURED from the written jsonl files with the saved tokenizer",
+  "token_mix_target": "PLANNED; not enforced by this corpus because code is absent"
+ },
+ "lock": {
+  "path": "configs/training_sources.lock.json",
+  "sha256": "06a5035461e8627b1a4147dd7922ad3dbebf9271e5e01f47c7ed6c8f6d457abc"
+ },
+ "measurements": {
+  "train": {
+   "buckets": {
+    "math": {
+     "documents": 21494,
+     "token_fraction": 0.393828215647373,
+     "tokens": 30695745,
+     "unknown_tokens": 0,
+     "utf8_bytes": 107503868
+    },
+    "web": {
+     "documents": 44693,
+     "token_fraction": 0.606171784352627,
+     "tokens": 47246220,
+     "unknown_tokens": 0,
+     "utf8_bytes": 215019949
+    }
+   },
+   "eos_per_document": 1,
+   "schema": "corpus-token-measure/v1",
+   "split": "train",
+   "tokenizer": "artifacts/training-v1/tokenizer/tokenizer.json",
+   "total_tokens": 77941965
+  },
+  "validation": {
+   "buckets": {
+    "math": {
+     "documents": 425,
+     "token_fraction": 0.3376888210743616,
+     "tokens": 564354,
+     "unknown_tokens": 0,
+     "utf8_bytes": 2013486
+    },
+    "web": {
+     "documents": 968,
+     "token_fraction": 0.6623111789256384,
+     "tokens": 1106871,
+     "unknown_tokens": 0,
+     "utf8_bytes": 4949884
+    }
+   },
+   "eos_per_document": 1,
+   "schema": "corpus-token-measure/v1",
+   "split": "validation",
+   "tokenizer": "artifacts/training-v1/tokenizer/tokenizer.json",
+   "total_tokens": 1671225
+  }
+ },
+ "prepared": {
+  "benchmarks": {
+   "human_eval": {
+    "dataset_repo": "openai/openai_humaneval",
+    "ngram_signatures": 20456,
+    "path": "artifacts/training-v1/benchmarks/human_eval.jsonl",
+    "records": 164,
+    "revision": "7dce6050a7d6d172f3cc5c32aa97f52fa1a2e544",
+    "sha256": "9a1a4ebe90b4c045085d9555e32e0fe1000e1beb5ebb9fcb44d633023789ecea",
+    "substring_signatures": 478
+   },
+   "mbpp": {
+    "dataset_repo": "google-research-datasets/mbpp",
+    "ngram_signatures": 19715,
+    "path": "artifacts/training-v1/benchmarks/mbpp.jsonl",
+    "records": 974,
+    "revision": "4bb6404fdc6cacfda99d4ac4205087b89d32030c",
+    "sha256": "5e4fd112d2fc7f05487a75a452e30328340d29410f9ab045cba51ab1b55573cf",
+    "substring_signatures": 4374
+   }
+  },
+  "counts": {
+   "benchmark_ngram": 32,
+   "duplicate": 3,
+   "eligible": 67580,
+   "near_duplicate": 3,
+   "read": 67618,
+   "sampled_out": 0,
+   "selected": 67580
+  },
+  "fingerprint": "d2cb1ed75c1aa8912a0abeb534987fa15c565eb08e0ac72c95e5d07c0d4fb152",
+  "limit_per_source": 200000,
+  "manifest_sha256": "7ceee7cb8efe888b94c54433b3d44778fe32616c28aea00a086c863cc3ff655f",
+  "outputs": {
+   "train": {
+    "bucket_documents": {
+     "math": 21494,
+     "web": 44693
+    },
+    "documents": 66187,
+    "path": "train.jsonl",
+    "sha256": "cb1258ed3a06fac1155b6228f684dc1fbfdb93e8e03a00f97c7dbe81579034c8"
+   },
+   "validation": {
+    "bucket_documents": {
+     "math": 425,
+     "web": 968
+    },
+    "documents": 1393,
+    "path": "validation.jsonl",
+    "sha256": "7e8df07f4220fc071096d3c6ce9c2d4c1cdd7348f4c06d487f0dcf871a2cae8e"
+   }
+  },
+  "path": "artifacts/training-v1/prepared",
+  "planned_token_mix": {
+   "code": 0.5,
+   "math": 0.15,
+   "web": 0.35
+  },
+  "seed": 17,
+  "smoke_only": false,
+  "token_mix_enforced": false,
+  "validation_fraction": 0.02
+ },
+ "schema": "training-v1-corpus-record/v1",
+ "source_config": {
+  "document": {
+   "absent": [
+    {
+     "bucket": "code",
+     "dataset_repo": "bigcode/the-stack-dedup",
+     "license": "other; per-file permissive licenses retained from source",
+     "reason": "gated on Hugging Face; the build device holds no HF read token and no account has accepted the dataset terms, so no bytes were read. No ungated substitute was used: see docs/TRAINING_DATA.md for the candidates and why each fails the lock's shape (attribution, licence, or bounded Python prefix).",
+     "revision": "17cad72c886a2858e08d4c349a00d6466f54df63"
+    }
+   ],
+   "benchmarks": {
+    "human_eval": {
+     "dataset_repo": "openai/openai_humaneval",
+     "path": "benchmarks/human_eval.jsonl",
+     "revision": "7dce6050a7d6d172f3cc5c32aa97f52fa1a2e544"
+    },
+    "mbpp": {
+     "dataset_repo": "google-research-datasets/mbpp",
+     "path": "benchmarks/mbpp.jsonl",
+     "revision": "4bb6404fdc6cacfda99d4ac4205087b89d32030c"
+    }
+   },
+   "sources": [
+    {
+     "bucket": "web",
+     "dataset_repo": "HuggingFaceFW/fineweb-edu",
+     "export_manifest": "raw-web/export.json",
+     "license": "odc-by",
+     "revision": "87f09149ef4734204d70ed1d046ddc9ca3f2b8f9",
+     "source_file": "raw-web/documents.jsonl"
+    },
+    {
+     "bucket": "math",
+     "dataset_repo": "HuggingFaceTB/finemath",
+     "export_manifest": "raw-math/export.json",
+     "license": "odc-by",
+     "revision": "e92b25a616738fe95dc186b64dfb19f9c8525594",
+     "source_file": "raw-math/documents.jsonl"
+    }
+   ]
+  },
+  "path": "artifacts/training-v1/sources.json",
+  "sha256": "1410fd610b8e3c47247af171ecb164ac44aa7b2ad1a7f2779b1d83a847fb931e"
+ },
+ "sources": [
+  {
+   "bucket": "web",
+   "dataset_repo": "HuggingFaceFW/fineweb-edu",
+   "documents": {
+    "path": "raw-web/documents.jsonl",
+    "sha256": "c40a8c920b02533b3639d38f5c7ca09e3e1cc2a9f217acc6ada42943f3b84f11"
+   },
+   "documents_read": 45666,
+   "documents_selected": 45661,
+   "export_manifest": {
+    "path": "raw-web/export.json",
+    "sha256": "d00e6678421302943485e3cb691bcab1c79ce0c95eb926a6238a65dc8286caeb"
+   },
+   "length_filtered": 0,
+   "license": "odc-by",
+   "packages": {
+    "datasets": "5.1.0",
+    "huggingface_hub": "2.2.0",
+    "pyarrow": "26.0.0"
+   },
+   "revision": "87f09149ef4734204d70ed1d046ddc9ca3f2b8f9",
+   "selection": "ordered pinned shard prefix; stop at min_text_bytes; retain 200..200000 UTF-8 bytes per document",
+   "source_card": {
+    "path": "raw-web/SOURCE_README.md",
+    "sha256": "a0cc8998a20499432b28b6575f3046b714938eb8e11b8d59a1d25ddf3716061e"
+   },
+   "upstream_files": [
+    "sample/10BT/000_00000.parquet"
+   ]
+  },
+  {
+   "bucket": "math",
+   "dataset_repo": "HuggingFaceTB/finemath",
+   "documents": {
+    "path": "raw-math/documents.jsonl",
+    "sha256": "bd9ef18b6e4dd15febb4f97d68e942f2160a2fd19e4c2cc2c71fef9f05a6940d"
+   },
+   "documents_read": 21952,
+   "documents_selected": 21919,
+   "export_manifest": {
+    "path": "raw-math/export.json",
+    "sha256": "c722855211cd766b102346fc44ffd687b40beb00711cb4ee26b60fa9b67f3df2"
+   },
+   "length_filtered": 0,
+   "license": "odc-by",
+   "packages": {
+    "datasets": "5.1.0",
+    "huggingface_hub": "2.2.0",
+    "pyarrow": "26.0.0"
+   },
+   "revision": "e92b25a616738fe95dc186b64dfb19f9c8525594",
+   "selection": "ordered pinned shard prefix; stop at min_text_bytes; retain 200..200000 UTF-8 bytes per document",
+   "source_card": {
+    "path": "raw-math/SOURCE_README.md",
+    "sha256": "77b9162c99fc6b5944da8793f18fb99c3b520ab7cdce0cc67ec8a1e47871da61"
+   },
+   "upstream_files": [
+    "finemath-4plus/train-00000-of-00064.parquet"
+   ]
+  }
+ ],
+ "tokenizer": {
+  "fingerprint": "9de050f568a0824face1c552f0da2f0c834354170df816a888bf8499d7c9e849",
+  "manifest_sha256": "dd43e9566f1254fa852f4310613d5a1c6e72b366fba0bbac4672c383d8dd342e",
+  "max_bytes": 100000000,
+  "max_docs": 100000,
+  "path": "artifacts/training-v1/tokenizer/tokenizer.json",
+  "prepared_manifest_sha256": "7ceee7cb8efe888b94c54433b3d44778fe32616c28aea00a086c863cc3ff655f",
+  "sample_bucket_docs": {
+   "math": 6628,
+   "web": 13958
+  },
+  "sample_bytes": 99999983,
+  "sample_docs": 20586,
+  "seed": 42,
+  "sha256": "8f4a9ed1c59464b0439045d6032e7acfd1f81774316b40e79070604ae04804cd",
+  "special_ids": {
+   "[BOS]": 4,
+   "[EOS]": 1,
+   "[MASK]": 0,
+   "[PAD]": 2,
+   "[UNK]": 3
+  },
+  "tokenizers_version": "0.23.3",
+  "vocab_size": 32000
+ }
+}

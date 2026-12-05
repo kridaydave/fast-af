@@ -1,0 +1,64 @@
+{
+  "fingerprint": "bf86c0051a1ff928b63a25d8071696e8031456d519706d724a2b5ea853114f8f",
+  "implementation_sha256": "3db40c6d793129f0987eb78f0d7f521b991a74e6b545502571dda3d8192f0b19",
+  "inputs": [
+    {
+      "path": "fixtures/learning-comparison/v1/tokenizer-input.jsonl",
+      "sha256": "319b6a3fe9bc19f5d554ef14e230e3cbc77478d779cbd99d7f4045d8ea9c30af"
+    }
+  ],
+  "max_bytes": 100000000,
+  "max_docs": 10000,
+  "prepared_manifest_sha256": null,
+  "sample_bucket_docs": {
+    "code": 200,
+    "math": 200,
+    "web": 200
+  },
+  "sample_bytes": 393280,
+  "sample_docs": 600,
+  "sample_report": {
+    "code": {
+      "bytes_per_token": 3.409782161939992,
+      "documents": 200,
+      "encoded_tokens": 31629,
+      "roundtrip_failures": 0,
+      "token_fraction": 0.3503783053250767,
+      "unknown_tokens": 0,
+      "utf8_bytes": 107848
+    },
+    "math": {
+      "bytes_per_token": 3.525767581183198,
+      "documents": 200,
+      "encoded_tokens": 14689,
+      "roundtrip_failures": 0,
+      "token_fraction": 0.16272113967940977,
+      "unknown_tokens": 0,
+      "utf8_bytes": 51790
+    },
+    "web": {
+      "bytes_per_token": 5.31572361386026,
+      "documents": 200,
+      "encoded_tokens": 43953,
+      "roundtrip_failures": 0,
+      "token_fraction": 0.4869005549955135,
+      "unknown_tokens": 0,
+      "utf8_bytes": 233642
+    }
+  },
+  "sampler": "seeded document shuffle; skip documents exceeding remaining byte budget",
+  "sampling_is_token_mix": false,
+  "schema": "tokenizer/v1",
+  "seed": 41,
+  "smoke_only": true,
+  "special_ids": {
+    "[BOS]": 4,
+    "[EOS]": 1,
+    "[MASK]": 0,
+    "[PAD]": 2,
+    "[UNK]": 3
+  },
+  "tokenizer_sha256": "0231b34886366c0583e980aab28c633f2262a24f12f6353fe62ca608077d691e",
+  "tokenizers_version": "0.23.3",
+  "vocab_size": 768
+}

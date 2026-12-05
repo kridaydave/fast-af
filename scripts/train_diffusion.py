@@ -23,8 +23,8 @@ import random
 import shlex
 import subprocess
 import time
-from dataclasses import asdict, dataclass, field
-from contextlib import contextmanager
+from dataclasses import asdict, dataclass, field, replace
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 import numpy as np
@@ -271,6 +271,18 @@ class ShardLoader:
             raise ValueError(f'forbidden control id in targets: {FORBIDDEN_IDS}')
 
 
+def eligible_positions(targets):
+    """Maskable positions: every id except the reserved control tokens.
+
+    Same boolean as `~torch.isin(targets, RESERVED_IDS)` without the sort-based
+    membership test, which is a host-visible cost on every micro-batch on CUDA.
+    """
+    eligible = torch.ones_like(targets, dtype=torch.bool)
+    for reserved in RESERVED_IDS:
+        eligible &= targets != reserved
+    return eligible
+
+
 def diffusion_mask(targets, *, mask_id=MASK_ID, min_ratio=0.1, max_ratio=0.9,
                    generator=None):
     """Per-token Bernoulli diffusion corruption with a per-sequence rate.
@@ -289,7 +301,7 @@ def diffusion_mask(targets, *, mask_id=MASK_ID, min_ratio=0.1, max_ratio=0.9,
     batch, length = targets.shape
     ratios = min_ratio + (max_ratio - min_ratio) * torch.rand(
         batch, device=targets.device, generator=generator)
-    eligible = ~torch.isin(targets, torch.tensor(RESERVED_IDS, device=targets.device))
+    eligible = eligible_positions(targets)
     draws = torch.rand(batch, length, device=targets.device, generator=generator)
     loss_mask = (draws < ratios[:, None]) & eligible
     missing = eligible & ~loss_mask.any(dim=1, keepdim=True)
@@ -311,7 +323,7 @@ def block_diffusion_mask(targets, block_size, *, min_ratio=0.1, max_ratio=0.9,
     if (type(block_size) is not int or block_size < 1 or targets.ndim != 2
             or not targets.shape[0] or not targets.shape[1] or targets.shape[1] % block_size):
         raise ValueError('sequence length must be divisible by block_size')
-    eligible = ~torch.isin(targets, torch.tensor(RESERVED_IDS, device=targets.device))
+    eligible = eligible_positions(targets)
     valid = eligible.reshape(targets.shape[0], -1, block_size).any(dim=(0, 2)).nonzero().flatten()
     if not len(valid):
         raise ValueError('no eligible targets in any frontier block')
@@ -346,6 +358,121 @@ def corrupt_batch(cfg, targets, generator=None):
         return block_diffusion_mask(targets, cfg.d1.block_size, min_ratio=cfg.mask_min,
                                     max_ratio=cfg.mask_max, generator=generator)
     return diffusion_mask(targets, min_ratio=cfg.mask_min, max_ratio=cfg.mask_max, generator=generator)
+
+
+@dataclass(frozen=True)
+class StagedUpdate:
+    """One optimizer update's micro-batches, its token accounting and its staging time."""
+    micro: list
+    consumed: int
+    processed: int
+    scored: int
+    stage_seconds: float
+    segments: dict
+    cursor: dict | None = None
+
+
+def stage_update(cfg, loader, corruption, *, staging='guarded', device=None,
+                 clock=time.monotonic):
+    """Load one global micro-batch and draw every micro-step's masked targets.
+
+    Both stagings draw the same masks from the same generator in the same order
+    and return identical ids, masks and counts. They differ only in how the
+    masked count reaches the host: `guarded` synchronizes once per micro-step,
+    `fast` stacks the device counts and reads them with one synchronize per
+    update, and checks the reserved ids with elementwise comparisons instead of
+    the sort-based membership test. `fast` is therefore the same arithmetic with
+    fewer host round trips; no model, objective, corpus or tokenizer changes.
+    """
+    if staging not in ('guarded', 'fast'):
+        raise ValueError('staging must be guarded or fast')
+    device = device if device is not None else cfg.device
+    begin = clock()
+    ids_seconds = mask_seconds = count_seconds = 0.0
+    micro, counts = [], []
+    consumed = processed = scored = 0
+    for _ in range(cfg.grad_accum):
+        mark = clock()
+        targets = next(loader).to(device)
+        consumed += targets.numel()
+        ids_seconds += clock() - mark
+        mark = clock()
+        inputs, loss_mask = corrupt_batch(cfg, targets, corruption)
+        targets = targets[:, :inputs.shape[1]]
+        processed += targets.numel() * (2 if cfg.d1_supervision == 'all-blocks' else 1)
+        count = loss_mask.sum()
+        mask_seconds += clock() - mark
+        mark = clock()
+        if staging == 'fast':
+            micro.append((inputs, targets, loss_mask, count))
+            counts.append(count)
+        else:
+            masked = int(count)
+            if not masked:
+                raise ValueError('empty loss mask in global batch')
+            micro.append((inputs, targets, loss_mask, masked))
+            scored += masked
+        count_seconds += clock() - mark
+    if staging == 'fast':
+        mark = clock()
+        values = torch.stack(counts).tolist()
+        count_seconds += clock() - mark
+        if not all(values):
+            raise ValueError('empty loss mask in global batch')
+        micro = [(inputs, targets, mask, value)
+                 for (inputs, targets, mask, _), value in zip(micro, values)]
+        scored = sum(values)
+    return StagedUpdate(micro=micro, consumed=consumed, processed=processed, scored=scored,
+                        stage_seconds=clock() - begin,
+                        segments={'ids': ids_seconds, 'mask': mask_seconds,
+                                  'count': count_seconds})
+
+
+class Prefetch:
+    """Stage one update ahead on a worker thread, drawing the same order.
+
+    The worker builds update N+1 while update N computes, so every update sees the
+    micro-batches it would have built inline: the same ids, the same masks, the
+    same counts, drawn in the same order by one thread. Each staged update carries
+    the loader cursor as of its own start, so a caller that checkpoints binds the
+    boundary instead of reading the live, one-update-ahead cursor.
+
+    The worker is a daemon and the queue holds one update, so a caller that stops
+    consuming blocks it rather than growing memory; process exit ends it.
+    """
+
+    def __init__(self, cfg, loader, corruption, *, staging='guarded', device=None):
+        import queue
+        import threading
+        self._queue = queue.Queue(maxsize=1)
+        self._error = None
+        device = device if device is not None else cfg.device
+
+        def work():
+            # Everything the worker needs is inside the try: a fault in the setup
+            # line is a fault the consumer must see, and a bare `except` below it
+            # leaves the consumer waiting on a queue nobody will fill.
+            try:
+                context = (torch.cuda.device(device) if str(device).startswith('cuda')
+                           else nullcontext())
+                with context:
+                    while True:
+                        cursor = loader.state_dict()
+                        staged = stage_update(cfg, loader, corruption, staging=staging,
+                                              device=device)
+                        self._queue.put(replace(staged, cursor=cursor))
+            except BaseException as error:  # raised again on the consumer's thread
+                self._error = error
+                self._queue.put(None)
+
+        self._thread = threading.Thread(target=work, daemon=True)
+        self._thread.start()
+
+    def next(self):
+        item = self._queue.get()
+        if item is None:
+            raise RuntimeError(f'prefetch staging failed: {self._error}')
+        return item
 
 
 def masked_cross_entropy(logits, targets, loss_mask, reduction='mean'):
@@ -447,6 +574,17 @@ class TrainConfig:
     fused_optimizer: bool = False
     world_size: int = 1
     d1_supervision: str = 'frontier'
+    # `guarded` is the path every recorded number was produced on. `fast` is the
+    # same ids, masks, counts and arithmetic with fewer host synchronizes: it is
+    # measured as a candidate and does not become the default until a session
+    # shows it clears the gate.
+    staging: str = 'guarded'
+    # Inductor reorders reductions, so a compiled run is a changed configuration:
+    # its checkpoints carry a different hash and its numerics need their own
+    # requalification. Off by default and absent from the hash when off, which
+    # keeps every recorded checkpoint resumable.
+    torch_compile: bool = False
+    compile_mode: str = 'default'
     p1: bool = False
     verify_hashes: bool = False
     retention_keep_last: int = 0
@@ -472,7 +610,14 @@ CONFIG_HASH_EXCLUDE = ('out', 'verify_hashes', 'retention_keep_last', 'retention
                        'retention_keep_every', 'export_dir', 'export_command', 'export_manifest',
                        'quota_snapshot',
                        'quota_ledger', 'quota_format', 'session_chunk_hours', 'max_session_minutes',
-                       'session_cap_minutes')
+                       'session_cap_minutes',
+                       # Staging moves the same ids and masks with fewer host
+                       # synchronizes, so it changes no random draw, gradient or
+                       # checkpoint: `test_staging_moves_the_same_ids_and_masks`
+                       # pins ids, masks, counts and loss equal.
+                       'staging')
+# `torch_compile` is NOT excluded: it is numerics-relevant. It is dropped from the
+# payload only when off, which keeps every recorded checkpoint's hash intact.
 
 
 def config_hash_of(cfg):
@@ -482,6 +627,9 @@ def config_hash_of(cfg):
         del payload['fused_optimizer']
     if payload['world_size'] == 1:
         del payload['world_size']
+    if not payload['torch_compile']:
+        del payload['torch_compile']
+        del payload['compile_mode']
     if payload['d1_supervision'] == 'frontier':
         del payload['d1_supervision']
     return digest(canonical(payload).encode())
@@ -550,6 +698,10 @@ def _validate(cfg):
     _validate_controls(cfg)
     if cfg.d1_supervision not in ('frontier', 'all-blocks'):
         raise ValueError('d1_supervision must be frontier or all-blocks')
+    if cfg.staging not in ('guarded', 'fast', 'prefetch', 'prebuilt'):
+        raise ValueError('staging must be guarded, fast, prefetch or prebuilt')
+    if cfg.compile_mode not in ('default', 'max-autotune'):
+        raise ValueError('compile_mode must be default or max-autotune')
     if cfg.d1_supervision == 'all-blocks' and (cfg.profile != 'd1' or cfg.gdn_backend == 'fla'):
         raise ValueError('all-block supervision requires D1 with torch, chunk or chunk-tc backend')
     if type(cfg.world_size) is not int or cfg.world_size not in (1, 2):
@@ -650,6 +802,16 @@ def build_model(cfg, vocab, seq_len):
     if cfg.profile != 'smoke':
         raise ValueError('profile must be smoke or d1')
     return DiffusionLM(vocab, seq_len, cfg.d_model, cfg.n_layers, cfg.n_heads, cfg.mlp_ratio)
+
+
+def scaled_backward(scaler, weighted):
+    """Scale then backward: how a gradient reaches the optimizer under AMP.
+
+    Every backward that feeds an optimizer step goes through here, so a harness
+    path cannot drift from the trainer's AMP bookkeeping: `optimizer_step`
+    unscales what this scaled, and the two must agree.
+    """
+    scaler.scale(weighted).backward()
 
 
 def optimizer_step(model, optimizer, scheduler, scaler, grad_clip):
@@ -1005,6 +1167,11 @@ def _train(cfg, resume, log, distributed, controls):
         torch.cuda.manual_seed_all(cfg.seed)
     model = build_model(cfg, vocab, seq_len)
     model.to(device)
+    if cfg.torch_compile:
+        # Compiled here, before wrap and optimizer, so one set of parameters is
+        # both trained and checkpointed. Inductor compiles on the first forward,
+        # which is the untimed warmup update, never a timed window.
+        model = torch.compile(model, mode=cfg.compile_mode)
     params = sum(p.numel() for p in model.parameters())
     backend = backend_info(cfg.gdn_backend) if cfg.profile == 'd1' else None
     log(json.dumps({'model': cfg.profile, 'params': params, 'backend': backend,
@@ -1077,19 +1244,9 @@ def _train(cfg, resume, log, distributed, controls):
     checkpoints, losses, val_losses = [], [], []
     record, evaluated_at = None, None
     for _ in range(step, cfg.steps):
-        micro = []
-        masked_total, token_total, processed_total = 0, 0, 0
-        for _ in range(cfg.grad_accum):
-            targets = next(loader).to(device)
-            token_total += targets.numel()
-            inputs, loss_mask = corrupt_batch(cfg, targets, corruption)
-            targets = targets[:, :inputs.shape[1]]
-            processed_total += targets.numel() * (2 if cfg.d1_supervision == 'all-blocks' else 1)
-            masked = int(loss_mask.sum())
-            if not masked:
-                raise ValueError('empty loss mask in global batch')
-            micro.append((inputs, targets, loss_mask, masked))
-            masked_total += masked
+        staged = stage_update(cfg, loader, corruption, staging=cfg.staging, device=device)
+        micro = staged.micro
+        masked_total, token_total, processed_total = staged.scored, staged.consumed, staged.processed
         optimizer.zero_grad(set_to_none=True)
         loss_sum = torch.zeros((), device=device)
         for index, (inputs, targets, loss_mask, masked) in enumerate(micro):
@@ -1106,7 +1263,7 @@ def _train(cfg, resume, log, distributed, controls):
                         weighted = summed / masked_total
                 if not distributed.finite(summed):
                     raise FloatingPointError(f'non-finite loss at step {step + 1}')
-                scaler.scale(weighted).backward()
+                scaled_backward(scaler, weighted)
                 loss_sum += summed.detach()
         lr_used = optimizer.param_groups[0]['lr']
         grad_norm, skipped = optimizer_step(model, optimizer, scheduler, scaler, cfg.grad_clip)

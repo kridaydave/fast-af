@@ -1,0 +1,171 @@
+{
+ "audit": {
+  "detected_benchmark_overlaps": 0,
+  "detected_exact_or_near_duplicates": 0,
+  "documents_audited": 67580,
+  "passed": true,
+  "path": "artifacts/training-v1/final-v2-768/audit.json",
+  "scope": "full prepared candidate corpus; 13-word ngrams, normalized substrings >=32 characters, conservative 64-bit SimHash",
+  "sha256": "f98f22724c0692880dc60688b13d57b0e2291112bc4ff06a7a2681de87eb798a"
+ },
+ "corpus_record": {
+  "note": "the 32k corpus remains the artifact of record; this sits beside it",
+  "path": ".verify/training-v1-corpus/manifest.json",
+  "sha256": "812400acba293f23c77d8e3f1792e98bcb4027610498311debca89d5ed5af287"
+ },
+ "freeze_fields_for_v2": {
+  "fixture_manifest_sha256": "ce05d6e04c876897abcc00d1ea7cc5bf1f76211ef01f45068ac56fdcf8d66434",
+  "note": "these are the three fields FROZEN[\"v2\"] leaves None: freeze_pins hashes bundle/tokenizer.json and bundle/manifest.json, and shard_sha256s are the packed .bin hashes below",
+  "shard_sha256s": {
+   "train/train-00000.bin": "151e176e4b7b76f3161fe06adf76609de7a80d6e8f176e87e41d96d183af9170",
+   "validation/validation-00000.bin": "b2191365d62acd630559c75d7a04199e394471125e1afbd3938860a27ab57ff1"
+  },
+  "tokenizer_sha256": "c0e723b6e411f39b55efeee5ea32a5101eccd5d034538e16638179c99db8cd95",
+  "vocab_size": 768
+ },
+ "labels": {
+  "audit": "MEASURED by audit_training_data.py over the full prepared candidate corpus",
+  "bytes_per_token": "MEASURED: UTF-8 bytes over encoded tokens on the written corpus",
+  "packed": "MEASURED by build_training_mix.py, copied from its manifest",
+  "token_counts": "MEASURED by encoding every written document with the saved tokenizer"
+ },
+ "measurable_under_768": {
+  "context_bytes_32k": 4237.311551075213,
+  "context_bytes_768": 2238.4899125669363,
+  "corpus": {
+   "train": {
+    "bytes_per_token_32k": 4.137999561596888,
+    "bytes_per_token_768": 2.1860253052411487,
+    "tokens_32k": 77941965,
+    "tokens_768": 147538922,
+    "utf8_bytes": 322523817
+   },
+   "validation": {
+    "bytes_per_token_32k": 4.1666262771320435,
+    "bytes_per_token_768": 2.1932889491261487,
+    "tokens_32k": 1671225,
+    "tokens_768": 3174853,
+    "utf8_bytes": 6963370
+   }
+  },
+  "one_seed_bytes_768": 21422348.46326558,
+  "one_seed_fraction_of_corpus_bytes": 0.06642098144108712,
+  "one_seed_tokens": 9799680
+ },
+ "packed": {
+  "command": "python scripts/build_training_mix.py --prepared artifacts/training-v1/prepared --tokenizer-dir artifacts/training-v1/tokenizer-768 --output artifacts/training-v1/final-v2-768 --train-tokens 9799680 --validation-tokens 245760 --seq-len 1024",
+  "fingerprint": "e8f64506334b418420753fbc1bbad1a0b88c739b3b41b4397d1e67e3fe21ae55",
+  "manifest_sha256": "ce05d6e04c876897abcc00d1ea7cc5bf1f76211ef01f45068ac56fdcf8d66434",
+  "mixture_buckets": [
+   "math",
+   "web"
+  ],
+  "mixture_weights": {
+   "math": 3,
+   "web": 7
+  },
+  "oversampling": false,
+  "path": "artifacts/training-v1/final-v2-768",
+  "prepared_manifest_sha256": "7ceee7cb8efe888b94c54433b3d44778fe32616c28aea00a086c863cc3ff655f",
+  "seq_len": 1024,
+  "splits": {
+   "train": {
+    "bucket_sequences": {
+     "math": 2871,
+     "web": 6699
+    },
+    "bucket_tokens": {
+     "math": 2939904,
+     "web": 6859776
+    },
+    "candidate_tokens": {
+     "math": 53669986,
+     "web": 93868936
+    },
+    "cycles": 957,
+    "included_documents": {
+     "math": 1188,
+     "web": 3176
+    },
+    "partially_used_documents": {
+     "math": 1,
+     "web": 1
+    },
+    "sequences": 9570,
+    "shards": [
+     {
+      "path": "train-00000.bin",
+      "sequences": 9570,
+      "sha256": "151e176e4b7b76f3161fe06adf76609de7a80d6e8f176e87e41d96d183af9170",
+      "tokens": 9799680
+     }
+    ],
+    "tokens": 9799680,
+    "unused_candidate_tokens": {
+     "math": 50730082,
+     "web": 87009160
+    }
+   },
+   "validation": {
+    "bucket_sequences": {
+     "math": 72,
+     "web": 168
+    },
+    "bucket_tokens": {
+     "math": 73728,
+     "web": 172032
+    },
+    "candidate_tokens": {
+     "math": 987798,
+     "web": 2187055
+    },
+    "cycles": 24,
+    "included_documents": {
+     "math": 42,
+     "web": 55
+    },
+    "partially_used_documents": {
+     "math": 1,
+     "web": 1
+    },
+    "sequences": 240,
+    "shards": [
+     {
+      "path": "validation-00000.bin",
+      "sequences": 240,
+      "sha256": "b2191365d62acd630559c75d7a04199e394471125e1afbd3938860a27ab57ff1",
+      "tokens": 245760
+     }
+    ],
+    "tokens": 245760,
+    "unused_candidate_tokens": {
+     "math": 914070,
+     "web": 2015023
+    }
+   }
+  },
+  "token_mix_enforced": true,
+  "tokenizer_manifest_sha256": "910f0606749fd2e81cbfdf58d809e07359b5e371a560c33fc67b1d9862cb9d4f",
+  "tokenizer_sha256": "c0e723b6e411f39b55efeee5ea32a5101eccd5d034538e16638179c99db8cd95"
+ },
+ "schema": "training-v1-v2-bundle-record/v1",
+ "tokenizer": {
+  "fingerprint": "c28e7642ade94114748691b41a520e12e6bbe23d4239e3d09d3ad79bd43bae66",
+  "manifest_sha256": "910f0606749fd2e81cbfdf58d809e07359b5e371a560c33fc67b1d9862cb9d4f",
+  "path": "artifacts/training-v1/tokenizer-768/tokenizer.json",
+  "prepared_manifest_sha256": "7ceee7cb8efe888b94c54433b3d44778fe32616c28aea00a086c863cc3ff655f",
+  "sample_bytes": 99999983,
+  "sample_docs": 20586,
+  "seed": 42,
+  "sha256": "c0e723b6e411f39b55efeee5ea32a5101eccd5d034538e16638179c99db8cd95",
+  "special_ids": {
+   "[BOS]": 4,
+   "[EOS]": 1,
+   "[MASK]": 0,
+   "[PAD]": 2,
+   "[UNK]": 3
+  },
+  "tokenizers_version": "0.23.3",
+  "vocab_size": 768
+ }
+}

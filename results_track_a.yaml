@@ -1,0 +1,152 @@
+elapsed_seconds: 632.9
+provenance:
+  git_commit: 4828a1e1d4b51af62be8bc59e478db2532c7b721
+  probe_git_commit: 8ffdfa87290562f39e6d5a770edf9fc05da78dee
+  torch: 2.15.0+cpu
+  python: 3.14.8
+  gpu: null
+  cuda_version: null
+  collector_source_sha256:
+    collect_track_a_results.py: 52bb99dc0c652d97bce8f7dd1818c1c5949cb2a7c38d569f1d867bfa5c43e713
+common:
+  prompt_len: 128
+  out_len: 1024
+  runs: 8
+  batch: 1
+  seed: 0
+  dtype: float32
+  quant: null
+  humaneval: false
+  warmup: 0
+results:
+- id: track-a-3-kv-eviction
+  backend: custom
+  repo: null
+  note: kv-eviction probe; random weights, no checkpoint
+  weights: random initialization; no checkpoint
+  device: cpu
+  dtype: float32
+  config:
+    d_model: 320
+    n_layers: 8
+    attention_every: 4
+    query_heads: 5
+    kv_heads: 1
+    head_dim: 64
+    ffn_hidden: 864
+    gdn_heads: 2
+    gdn_key_dim: 64
+    gdn_value_dim: 128
+    conv_width: 4
+    block_size: 32
+    vocab_size: 32000
+    context: 1280
+    seed: 0
+    batch: 1
+    prompt_positions: 1024
+    greedy_tokens: 256
+    weights: random initialization; no checkpoint
+    attention_layers: 2
+    evicted_layers: every attention layer; GDN state retained
+  probe:
+    status: PASS
+    frozen_bar:
+      metric: top-1 parity on random weights
+      fail_below: 0.9
+      sinks: 4
+      window: 128
+    measured:
+      top1_parity: 1.0
+      positions: 1024
+      kl_nats_per_position: 0.0011870046146214008
+      greedy_agreement_diagnostic: 0.827343761920929
+      greedy_tokens: 256
+      cache_bytes_full: 1048576
+      cache_bytes_evicted: 135168
+      cache_reduction: 0.87109375
+    scope: CPU FP32 parity only; no CUDA, T4 throughput or model-quality claim
+    frozen_source_sha256:
+      probe_kv_eviction.py: 5ba9cfd6c1e44e35141a7247f5c82f3b577a83f40c768ff117b03831505670d1
+      track_a_probes.py: 657a3f30a51e925e7ce7e926a559a416727c8103054a4da5ea66b67c3e46cc92
+    elapsed_seconds: 115.01
+  speed: null
+- id: track-a-1-cached-mask-skip
+  backend: custom
+  repo: null
+  note: cached-mask-skip probe; random weights, no checkpoint
+  weights: random initialization; no checkpoint
+  device: cpu
+  dtype: float32
+  config:
+    d_model: 160
+    n_layers: 8
+    attention_every: 4
+    query_heads: 5
+    kv_heads: 1
+    head_dim: 32
+    ffn_hidden: 432
+    gdn_heads: 2
+    gdn_key_dim: 64
+    gdn_value_dim: 128
+    conv_width: 4
+    block_size: 32
+    vocab_size: 32000
+    context: 1152
+    seed: 0
+    batch: 1
+    steps: 8
+    prompts: 8
+    prompt_tokens: 128
+    generated_tokens_per_prompt: 1024
+    weights: random initialization; no checkpoint
+    decoder: fixed-length greedy confidence decode (D1LM.generate)
+  probe:
+    status: FAIL
+    frozen_bar:
+      max_token_mismatches: 0
+      min_forward_reduction: 0.15
+      tokens_compared: 8192
+    measured:
+      tokens_compared: 8192
+      token_mismatches: 4174
+      reference_passes: 2336
+      variant_passes: 1532
+      forward_reduction: 0.3441780821917808
+      skip_events: 222
+      rounds_skipped: 804
+      latency_reduction: 0.3745979664284589
+      median_ms_reference_per_prompt: 32366.7
+      median_ms_variant_per_prompt: 20242.2
+    scope: CPU FP32 decode equivalence only; no CUDA, T4 throughput or quality claim
+    frozen_source_sha256:
+      probe_cached_mask_skip.py: 0efc4ab195d5d0aac59c5b55b15fdd1fbaabdf7555372d88b46f79c668b196e1
+      track_a_probes.py: 657a3f30a51e925e7ce7e926a559a416727c8103054a4da5ea66b67c3e46cc92
+    elapsed_seconds: 517.92
+    reference:
+      policy: D1LM.generate reference decoder
+      median_tps: 31.637
+      median_ms_per_prompt: 32366.7
+      passes: 2336
+  speed:
+    policy: cached-mask skip (exact round-skip)
+    median_tps: 50.587
+    min_tps: 16.416
+    max_tps: 59.122
+    runs: 8
+    tokens_per_run:
+    - 1024
+    - 1024
+    - 1024
+    - 1024
+    - 1024
+    - 1024
+    - 1024
+    - 1024
+    prompt_tokens: 128
+notes:
+- Both probes ran on CPU at the probe_git_commit below; this file was collected at
+  git_commit, whose only change is this record.
+- Both probes run a reduced-width 8-layer D1 hybrid with random weights on CPU FP32.
+- 'These are parity/decode-equivalence results only: no CUDA, T4, throughput or model-quality
+  claim, and random weights are not a trained-model result.'
+- A FAIL is a finished result; no bar in results was moved after a run.

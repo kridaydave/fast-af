@@ -165,3 +165,24 @@ def test_export_provenance_rejects_changed_source_bytes(tmp_path):
     raw.write_text('{}\n')
     with pytest.raises(ValueError,match='document hash'):
         prep.verify_source_export(src,tmp_path)
+
+
+def test_absent_bucket_is_recorded_and_cannot_overlap_a_source(tmp_path):
+    cfg = config(tmp_path, ['clean prose that mentions no benchmark at all'])
+    declared = {'bucket': 'code', 'dataset_repo': 'bigcode/the-stack-dedup',
+                'revision': 'b' * 40, 'license': 'other', 'reason': 'gated; this device holds no token'}
+    document = json.loads(cfg.read_text())
+    document['absent'] = [declared]
+    cfg.write_text(json.dumps(document))
+    prep.prepare(cfg, tmp_path / 'out', smoke=True)
+    meta = json.loads((tmp_path / 'out/manifest.json').read_text())
+    assert meta['absent_buckets'] == [declared]
+    document['absent'] = [{'bucket': 'web', 'dataset_repo': 'x', 'revision': 'b' * 40,
+                           'license': 'y', 'reason': 'z'}]
+    cfg.write_text(json.dumps(document))
+    with pytest.raises(ValueError, match='also has a source'):
+        prep.prepare(cfg, tmp_path / 'dup', smoke=True)
+    document['absent'] = [{'bucket': 'code', 'dataset_repo': 'x', 'revision': 'b' * 40, 'license': 'y'}]
+    cfg.write_text(json.dumps(document))
+    with pytest.raises(ValueError, match='absent 0: missing reason'):
+        prep.prepare(cfg, tmp_path / 'noreason', smoke=True)

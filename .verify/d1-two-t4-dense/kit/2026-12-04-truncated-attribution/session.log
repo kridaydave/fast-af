@@ -1,0 +1,58 @@
+[colab] Parsing notebook '/home/kriday/.capy/work/f10-notebook/d1-dense-qualification.ipynb'...
+/home/kriday/.local/share/uv/tools/google-colab-cli/lib/python3.13/site-packages/nbformat/validator.py:434: MissingIDFieldWarning: Cell is missing an id field, this will become a hard error in future nbformat versions. You may want to use `normalize()` on your notebooks before validations (available since nbformat 5.1.4). Previous versions of nbformat are fixing this issue transparently, and will stop doing so in the future.
+  _validate(nbdict, ref, version, version_minor, relax_add_props)
+[colab] Executing cell 1/4 - 4676d79b...
+embedded_sha256 522861845ac41cf50003e648b67608405f3bdafb67b1c735b0262b912a7035b7
+files 46 bundle True
+[colab] Executing cell 2/4 - c87df4c1...
+{"source_commit": "559d30b660365e4587f55a72e303c39cd3e20910", "embedded_sha256": "511fdc587669baa40f093c0bd8a4b44c471a1dc118994ac21fba77fea912bbc6", "device": {"hostname": "2fd301b98d3f", "machine": "Linux-6.6.159+-x86_64-with-glibc2.39", "cpu_count": 2, "python": "3.13.16"}, "session": {"provider": "Google Colab via the Colab CLI", "accelerator": "T4", "recorded_utc": "2026-12-04T10:08:35.820657+00:00"}}
+[colab] Executing cell 3/4 - 944c2fc6...
+{"phase": "hardware", "status": "PASS", "exit_code": 0, "seconds": 3.723762444000016, "external_phase_cap_seconds": 60}
+{"phase": "screen-micro08", "status": "FAIL", "exit_code": 1, "seconds": 14.279879852000022, "external_phase_cap_seconds": 100}
+[colab] Saving notebook with outputs to '/home/kriday/.capy/work/f10-notebook/d1-dense-qualification_output.ipynb'...
+╭───────────────────────────────────────── Traceback (most recent call last) ──────────────────────────────────────────╮
+│ /home/kriday/.local/share/uv/tools/google-colab-cli/lib/python3.13/site-packages/colab_cli/commands/execution.py:266 │
+│ in exec_command                                                                                                      │
+│                                                                                                                      │
+│   263 │   │   │   )                                                                                                  │
+│   264 │   │   │   state.store.add(s)                                                                                 │
+│   265 │   │   │                                                                                                      │
+│ ❱ 266 │   │   │   outputs = runtime.execute_code(                                                                    │
+│   267 │   │   │   │   code,                                                                                          │
+│   268 │   │   │   │   output_hook=lambda o: display_output(o, output_image),                                         │
+│   269 │   │   │   │   timeout=timeout,                                                                               │
+│                                                                                                                      │
+│ /home/kriday/.local/share/uv/tools/google-colab-cli/lib/python3.13/site-packages/colab_cli/runtime.py:259 in         │
+│ execute_code                                                                                                         │
+│                                                                                                                      │
+│   256 │   │   │   │   │   │   if idx < len(outputs):                                                                 │
+│   257 │   │   │   │   │   │   │   output_hook(outputs[idx])                                                          │
+│   258 │   │   │                                                                                                      │
+│ ❱ 259 │   │   │   reply = self._execute_streaming(code, wrapped_output_hook, timeout)                                │
+│   260 │   │   │   reply_content = reply["content"] if reply else {"status": "error"}                                 │
+│   261 │   │                                                                                                          │
+│   262 │   │   # If there's an error status but no error in outputs, synthesize one                                   │
+│                                                                                                                      │
+│ /home/kriday/.local/share/uv/tools/google-colab-cli/lib/python3.13/site-packages/colab_cli/runtime.py:329 in         │
+│ _execute_streaming                                                                                                   │
+│                                                                                                                      │
+│   326 │   │   │   │   │   return msg                                                                                 │
+│   327 │   │                                                                                                          │
+│   328 │   │   while True:                                                                                            │
+│ ❱ 329 │   │   │   msg = next_message(client.get_iopub_msg, "output")                                                 │
+│   330 │   │   │   output_hook(msg)                                                                                   │
+│   331 │   │   │   if (                                                                                               │
+│   332 │   │   │   │   msg["header"]["msg_type"] == "status"                                                          │
+│                                                                                                                      │
+│ /home/kriday/.local/share/uv/tools/google-colab-cli/lib/python3.13/site-packages/colab_cli/runtime.py:310 in         │
+│ next_message                                                                                                         │
+│                                                                                                                      │
+│   307 │   │   │   │   if deadline is not None:                                                                       │
+│   308 │   │   │   │   │   left = deadline - time.monotonic()                                                         │
+│   309 │   │   │   │   │   if left <= 0:                                                                              │
+│ ❱ 310 │   │   │   │   │   │   raise TimeoutError(                                                                    │
+│   311 │   │   │   │   │   │   │   f"Timeout waiting for {waiting_for}: no message from "                             │
+│   312 │   │   │   │   │   │   │   f"the kernel for {timeout:g}s. Use --timeout to allow "                            │
+│   313 │   │   │   │   │   │   │   "longer silences."                                                                 │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+TimeoutError: Timeout waiting for output: no message from the kernel for 30s. Use --timeout to allow longer silences.

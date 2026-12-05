@@ -13,6 +13,12 @@ else:
     from prepare_corpus import (benchmark_index,canonical,digest,document_hash,filehash,norm,records,refuse_feasibility,split_for,SubstringIndex,grams,write_manifest)
     from near_dedup import NearDedup
 
+# The mixtures the audit accepts, restated here rather than imported from the builder
+# so an audit cannot agree with a builder that has drifted. Two are recorded: the v2
+# 7:3 web:math mixture the training-v1 corpus supports (docs/LEARNING_COMPARISON_V2.md
+# §8.1) and the v1 bundle's 50/35/15, which stays auditable as a frozen artifact.
+MIXTURES = {'v2': {'web': 7, 'math': 3}, 'v1': {'code': 10, 'web': 7, 'math': 3}}
+
 
 def checked(path,schema):
     doc=json.loads(Path(path).read_text())
@@ -55,8 +61,14 @@ def audit(bundle,prepared=None,source_config=None,corpus_audit=None):
             count+=len(tokens)
             del tokens
         if count!=info['tokens'] or sum(info['bucket_tokens'].values())!=count:raise ValueError('token accounting mismatch')
-        for bucket,weight in [('code',10),('web',7),('math',3)]:
-            if info['bucket_tokens'][bucket]*20!=count*weight:raise ValueError('incorrect token mixture')
+        declared=meta.get('mixture_weights')
+        mixture=next((w for w in MIXTURES.values() if w==declared),None)
+        if mixture is None or set(info['bucket_tokens'])!=set(mixture):
+            raise ValueError(f"undeclared mixture: {declared} over "
+                             f"{sorted(info['bucket_tokens'])} is not one of {MIXTURES}")
+        for bucket,weight in mixture.items():
+            if info['bucket_tokens'][bucket]*sum(mixture.values())!=count*weight:
+                raise ValueError('incorrect token mixture')
         idx=info['sequence_index']
         if filehash(bundle/idx['path'])!=idx['sha256']:raise ValueError('sequence index hash mismatch')
         offsets=Counter();sequence=0
