@@ -49,6 +49,8 @@ GLOBAL_BATCH = 64
 STOP_PROCESSED_TOKENS_PER_SECOND = 6000.0
 GREEN_BAND_PROCESSED_TOKENS_PER_SECOND = 13000.0
 MEMORY_MARGIN = 0.85
+T4_NAME = 'Tesla T4'
+T4_CAPABILITY = (7, 5)
 LONG_SESSION_SECONDS = 1800.0
 GATE_RULE = ('aggregate over wall_seconds below 1800 s; at or above 1800 s the steady-window mean is the gate and its untimed overhead is stated')
 JOB_CAP_SECONDS = 1100.0
@@ -279,7 +281,7 @@ def summarize_windows(windows, wall_seconds=None, warmup_seconds=None):
             'windows': len(windows)}
 
 
-def hardware(out):
+def hardware(out, reference=False):
     """Probe the runtime in a child so the controller holds no CUDA context."""
     devices = [{'name': torch.cuda.get_device_name(i),
                 'capability': torch.cuda.get_device_capability(i),
@@ -299,12 +301,17 @@ def hardware(out):
         report['tensorcore_bmm'] = False
         report['tensorcore_bmm_error'] = str(error)
     out.write_text(json.dumps(report, indent=2) + '\n')
-    assert devices and all(d['name'] == 'Tesla T4' and tuple(d['capability']) == (7, 5)
-                           for d in devices), report
+    assert devices, report
+    if not reference and not all(d['name'] == T4_NAME and tuple(d['capability']) == T4_CAPABILITY
+                                 for d in devices):
+        raise ValueError(
+            f'measured device is {devices[0]["name"]} {tuple(devices[0]["capability"])}, '
+            f'not a {T4_NAME} {T4_CAPABILITY}; the frozen 6,000 stop is a T4 number. '
+            'Re-run with --reference-device to record this host as a separate configuration.')
     print(json.dumps({'hardware': report}), flush=True)
 
 
-def screen(bundle, out, micro, backend, world_size):
+def screen(bundle, out, micro, backend, world_size, reference=False):
     """Two bounded dense updates at one candidate global micro-batch.
 
     A single update under-reports the peak because the first backward holds
@@ -319,8 +326,10 @@ def screen(bundle, out, micro, backend, world_size):
     with d1_training_execution('all-blocks', 'cuda'):
         d = DistributedTraining(world_size, 'cuda')
         try:
-            if torch.cuda.get_device_name(d.device) != 'Tesla T4':
-                raise ValueError('screen requires actual Tesla T4 hardware')
+            if not reference and torch.cuda.get_device_name(d.device) != T4_NAME:
+                raise ValueError(
+                    f'screen measured {torch.cuda.get_device_name(d.device)}, '
+                    f'not a {T4_NAME}; pass --reference-device to screen a reference host')
             torch.manual_seed(73)
             torch.cuda.manual_seed_all(73)
             cfg = TrainConfig(bundle=str(bundle), out=str(out/'unused'), profile='d1',
@@ -598,7 +607,7 @@ def summarize_candidate(spec, benchmark, total_memory, baseline=None):
 
 
 def measure_candidates(out, phases, bundle, micro, backend, world_size, started, job_cap,
-                       total_memory):
+                       total_memory, reference=False):
     """Time each pure-overhead candidate with the frozen recipe, in its own process."""
     candidates, baseline = [], None
     batch = tuple(spec for spec in THROUGHPUT_CANDIDATES if spec['name'] in THROUGHPUT_BATCH)
@@ -672,7 +681,21 @@ def measure_candidates(out, phases, bundle, micro, backend, world_size, started,
     return candidates
 
 
-def verdict_from(chosen, resume):
+def device_report(hardware_report, reference=False):
+    """Name the device the numbers came from and whether they may claim the T4 stop."""
+    devices = hardware_report['devices']
+    names = [d['name'] for d in devices]
+    capabilities = [list(d['capability']) for d in devices]
+    on_t4 = all(name == T4_NAME and tuple(capability) == T4_CAPABILITY
+                for name, capability in zip(names, capabilities))
+    if not on_t4 and not reference:
+        raise RuntimeError(
+            f'measured device is {names[0]} {capabilities[0]}, not a {T4_NAME}; '
+            'the frozen 6,000 stop is a T4 number and this run is not it')
+    return {'names': names, 'capabilities': capabilities, 't4': on_t4}
+
+
+def verdict_from(chosen, resume, device):
     """The gate verdict and its numbers, read off the measured candidate's own row.
 
     The peak-margin flag sits on the candidate row beside the memory figures it
@@ -683,8 +706,12 @@ def verdict_from(chosen, resume):
     throughput = chosen['throughput']
     status = ('PASS' if throughput['band'] != 'BELOW_STOP_THRESHOLD'
               else 'REJECT_BELOW_STOP_THRESHOLD')
+    if not device['t4']:
+        status = 'REFERENCE_ONLY_DEVICE'
     verdict = {
         'status': status,
+        'device': device['names'][0], 'device_capability': device['capabilities'][0],
+        'clears_t4_stop': bool(device['t4'] and status == 'PASS'),
         'processed_tokens_per_second': throughput['processed_tokens_per_second'],
         'pooling': throughput['pooling'], 'bands': throughput['bands'],
         'band': throughput['band'],
@@ -695,7 +722,7 @@ def verdict_from(chosen, resume):
 
 
 def run(bundle, out, world_size=1, backend=None, job_cap=JOB_CAP_SECONDS,
-        attempt_cap=1200):
+        attempt_cap=1200, reference=False):
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
@@ -742,10 +769,13 @@ def run(bundle, out, world_size=1, backend=None, job_cap=JOB_CAP_SECONDS,
             result['source_commit'] = host.get('source_commit') or result['git_commit']
             result['embedded_sha256'] = host.get('embedded_sha256')
         phase(out, phases, 'hardware',
-              ['-m', 'experiments.d1_two_t4.qualify', '--phase', 'hardware', '--out', str(out)],
+              ['-m', 'experiments.d1_two_t4.qualify', '--phase', 'hardware', '--out', str(out),
+               *(['--reference-device'] if reference else [])],
               PHASE_CAPS['hardware'], started, job_cap=job_cap)
         hardware_report = json.loads((out/'hardware.json').read_text())
         result['hardware'] = hardware_report
+        device = device_report(hardware_report, reference)
+        result['device'] = device
         if len(hardware_report['devices']) != world_size:
             raise RuntimeError(
                 f'requested world_size {world_size} but the runtime has '
@@ -767,6 +797,7 @@ def run(bundle, out, world_size=1, backend=None, job_cap=JOB_CAP_SECONDS,
                 SOURCE/'experiments'/'d1_two_t4'/'qualify.py', '--phase', 'screen',
                 '--bundle', str(bundle), '--out', str(out), '--micro', str(micro),
                 '--backend', backend, '--world-size', str(world_size),
+                *(['--reference-device'] if reference else []),
                 world_size=world_size), PHASE_CAPS['screen'], started,
                 required=False, job_cap=job_cap)
             if row_path.exists():
@@ -794,13 +825,13 @@ def run(bundle, out, world_size=1, backend=None, job_cap=JOB_CAP_SECONDS,
                        'seconds': sum(run['seconds'] for run in resume['runs'].values())})
         result['resume'] = resume
         candidates = measure_candidates(out, phases, bundle, micro, backend, world_size,
-                                         started, job_cap, total_memory)
+                                         started, job_cap, total_memory, reference)
         result['candidates'] = candidates
         chosen = next((row for row in candidates if row['name'] == DEFAULT_CANDIDATE), None)
         if chosen is None or chosen.get('status') != 'PASS':
             reason = (chosen or {}).get('status', 'NOT_RUN')
             raise RuntimeError(f'the default candidate {DEFAULT_CANDIDATE} did not measure: {reason}')
-        result['status'], throughput, result['verdict'] = verdict_from(chosen, resume)
+        result['status'], throughput, result['verdict'] = verdict_from(chosen, resume, device)
         result['throughput'] = throughput
         result['metrics'] = {
             'selected_micro_batch': micro, 'grad_accum': grad_accum,
@@ -864,23 +895,27 @@ def main(argv=None):
     parser.add_argument('--world-size', type=int, choices=(1, 2), default=1)
     parser.add_argument('--backend', choices=('chunk', 'chunk-tc'), default=None)
     parser.add_argument('--micro', type=int)
+    parser.add_argument('--reference-device', action='store_true',
+                        help='record a non-T4 host as a separate configuration; it cannot '
+                             'clear the frozen 6,000 T4 stop')
     parser.add_argument('--job-cap', type=float, default=JOB_CAP_SECONDS,
                         help='internal phase budget in seconds')
     parser.add_argument('--attempt-cap', type=int, default=1200,
                         help='provider session cap, recorded in the evidence JSON')
     args = parser.parse_args(argv)
     if args.phase == 'hardware':
-        hardware(args.out/'hardware.json')
+        hardware(args.out/'hardware.json', args.reference_device)
         return 0
     if args.phase == 'screen':
         if args.bundle is None or args.micro is None:
             parser.error('screen needs --bundle and --micro')
-        screen(args.bundle, args.out, args.micro, args.backend or 'chunk-tc', args.world_size)
+        screen(args.bundle, args.out, args.micro, args.backend or 'chunk-tc', args.world_size,
+               args.reference_device)
         return 0
     if args.bundle is None:
         parser.error('the controller needs --bundle')
     result = run(args.bundle, args.out, args.world_size, args.backend, args.job_cap,
-                 args.attempt_cap)
+                 args.attempt_cap, args.reference_device)
     return 0 if result['status'] == 'PASS' else 1
 
 
