@@ -80,6 +80,28 @@ for path in sorted(source.iterdir()):
 print("bundle from", source, "files", len(list(target.iterdir())))
 '''
 
+WEIGHTS = '''from pathlib import Path
+base = Path("/kaggle/working") if Path("/kaggle/working").is_dir() else Path.cwd()
+base.mkdir(parents=True, exist_ok=True)
+root = base / "{kit}"
+root.mkdir(parents=True, exist_ok=True)
+# Sources come from this kernel. The weights arrive read-only under a dataset mount
+# and are never copied, written to, or fetched: this kernel has no internet, so a
+# Hub call would only fail late.
+import zipfile, io, base64
+blob = base64.b64decode({blob!r})
+with zipfile.ZipFile(io.BytesIO(blob)) as archive:
+    archive.extractall(root / "src")
+mount = Path("{mount}")
+present = sorted(path.name for path in mount.iterdir()
+                 if (path / "config.json").is_file()) if mount.is_dir() else []
+print("weights mount", mount, "models", present)
+if not present:
+    raise SystemExit(
+        f"no model snapshot with a config.json under {mount}: add the weights dataset "
+        "as a kernel source before this kernel is pushed")
+'''
+
 GUARD = '''import json, os, platform, socket, subprocess, sys, datetime, torch
 
 build = json.loads((root / "src" / "BUILD.json").read_text())
@@ -108,8 +130,8 @@ assert devices, "no CUDA device: this kernel was started without an accelerator"
 if not T4 and not REFERENCE:
     raise SystemExit(
         f'measured device is {{devices[0]["name"]}} {{tuple(devices[0]["capability"])}}, not a '
-        'Tesla T4: the frozen 6,000 stop is a T4 number. Set REFERENCE = True in this cell to '
-        'record this host as a separate configuration, which cannot clear the T4 bar.')
+        'Tesla T4: {claim}. Set REFERENCE = True in this cell to record this host as a separate '
+        'configuration, which cannot clear the T4 bar.')
 '''
 
 LAUNCH = '''import subprocess, sys
@@ -117,6 +139,7 @@ LAUNCH = '''import subprocess, sys
 # The only settings: the bundle path and the two session caps. Unchanged from the
 # Colab kit; a Kaggle kernel's own timeout is not ours to extend either.
 BUNDLE = root / "src" / "probe-bundle"
+WEIGHTS = {weights!r}
 ATTEMPT_CAP = 1200   # recorded provider cap, seconds
 JOB_CAP = 1100       # internal phase budget, seconds
 WORLD_SIZE = 1       # 1 = one GPU; 2 is the documented paired-T4 option
@@ -131,6 +154,13 @@ if TASK == 'amortised':
     module = "experiments.d1_two_t4.amortised"
     command = [sys.executable, "-u", "-m", module, "--bundle", str(BUNDLE),
                "--out", str(root / "run"), "--micro", str(GLOBAL_MICRO)]
+elif TASK == 'decode-audit':
+    # The decode-side measurement: every arm declared before the first starts, and an
+    # arm that the job budget never reaches is recorded as NOT_TRIED_BUDGET, not
+    # inferred. The weights are the read-only dataset mount; nothing is fetched.
+    module = "experiments.d1_two_t4.decode_audit"
+    command = [sys.executable, "-u", "-m", module, "--weights", str(WEIGHTS),
+               "--out", str(root / "run")]
 else:
     module = "experiments.d1_two_t4.qualify"
     command = [sys.executable, "-u", "-m", module,
@@ -153,13 +183,19 @@ if TASK == 'amortised':
                       "timed_updates": result.get("timed_updates"),
                       "conditions": result.get("conditions"), "lever": result.get("lever"),
                       "phases": result.get("phases")}, indent=2))
+elif TASK == 'decode-audit':
+    result = json.loads((root / "run" / "decode-audit.json").read_text())
+    print(json.dumps(result.get("verdict"), indent=2))
+    print(json.dumps({"status": result.get("status"), "arms": result.get("arms"),
+                      "provenance": result.get("provenance")}, indent=2))
 else:
     result = json.loads((root / "run" / "qualification.json").read_text())
     print(json.dumps(result.get("metrics", {}), indent=2))
     print(json.dumps({"verdict": result.get("verdict"), "device": result.get("device"),
                       "phases": result.get("phases")}, indent=2))
 out = Path("/kaggle/working") if Path("/kaggle/working").is_dir() else Path.cwd()
-evidence = out / "d1-dense-evidence.zip"
+evidence = out / ("decode-audit-evidence.zip" if TASK == 'decode-audit'
+                  else "d1-dense-evidence.zip")
 with zipfile.ZipFile(evidence, "w", zipfile.ZIP_DEFLATED) as archive:
     for path in sorted((root / "run").rglob("*")):
         if path.is_file() and path.suffix in (".json", ".log", ".txt"):
@@ -178,6 +214,11 @@ PRESENT = [line for line in
 os.environ["CUDA_VISIBLE_DEVICES"] = "0"
 print("gpus present", len(PRESENT), PRESENT, "using 0 only")
 '''
+
+CLAIMS = {'qualify': 'the frozen 6,000 stop is a T4 number',
+          'amortised': 'the frozen 6,000 stop is a T4 number',
+          'decode-audit': ('the audit is a T4 measurement, and a row from another card is a '
+                           'substitution rather than a T4 number')}
 
 MARKDOWN = '''# D1 dense qualification on a Kaggle kernel
 
@@ -213,6 +254,42 @@ Nothing is written outside `/kaggle/working`, no package is installed and no cre
 is used. The evidence zip lands in `/kaggle/working`, which Kaggle keeps as output.
 '''
 
+MARKDOWN_DECODE_AUDIT = '''# Decode-policy degeneration audit on a Kaggle kernel
+
+The decode-side measurement: does the fast-af decode loop turn a frozen prompt set
+into text, at which policies, and what does a fixed degeneracy screen score it? The
+instrument is the one `#10` measures on Colab — same frozen prompt set, same frozen
+policies, same screen — carried with this kit's provenance and evidence shape so its
+rows sit beside `throughput-*.json`.
+
+**One T4 is used, and the notebook says so.** A Kaggle GPU kernel presents two T4s, so
+the kernel pins `CUDA_VISIBLE_DEVICES=0` before torch starts and records that the
+second card was present and unused.
+
+**The device is named before anything is measured.** A card that is not a Tesla T4 is
+refused unless `REFERENCE = True` is set on purpose, and then the verdict is
+`REFERENCE_ONLY_DEVICE`. A CPU row is a substitution, never a T4 number.
+
+**The weights arrive read-only.** The two model repositories are a Kaggle dataset
+mounted under `/kaggle/input`; the kernel has no internet and fetches nothing. The task
+refuses to start if a snapshot has no `config.json`, so a mount mistake is a clear
+failure rather than a late Hub error.
+
+**What this proves and what it does not.** It measures the decode loop at the embedded
+source hash, on this card, at this generation length, over a frozen prompt set. It says
+nothing about training quality, nothing about the 1k-in/1k-out speed contract, and
+nothing about a prompt outside that set. The only bars it quotes are the screen's own,
+fixed before any of these runs; there is no quality pass/fail here and no
+policy-versus-policy bar — `comparison_bar` is `NOT_SET` and says why.
+
+Every arm is declared before the first one starts. An arm the job budget never reaches
+is recorded as `NOT_TRIED_BUDGET`, with its remaining seconds; it is never inferred.
+
+Evidence: `decode-audit.json` (the verdict and every arm's numbers), one
+`decode-audit-<model>-<policy>.json` per measured arm with the raw continuations,
+`hardware.json` and `host.json`.
+'''
+
 
 def _blob(bundle, meta, commit):
     files = colab_package.embedded_files(bundle, meta)
@@ -226,13 +303,24 @@ def _blob(bundle, meta, commit):
     return base64.b64encode(raw).decode(), hashlib.sha256(raw).hexdigest(), record
 
 
-def _prepare(bundle, dataset, reference):
+def _prepare(bundle, dataset, reference, task='qualify'):
+    commit = colab_package.git_commit()
+    if task == 'decode-audit':
+        # The audit measures a decoder, not a training batch: it has no probe bundle,
+        # and the dataset it names is the weights mount rather than a bundle mount.
+        if bundle is not None:
+            raise ValueError('the decode audit reads its weights from a dataset mount; '
+                             'pass --dataset, not --bundle')
+        if not dataset:
+            raise ValueError('the decode audit needs --dataset: the read-only mount holding '
+                             'one snapshot directory per model id')
+        encoded, digest, record = _blob(None, None, commit)
+        return WEIGHTS.format(kit=KIT_DIR, blob=encoded, mount=dataset), digest, commit, record
     if bundle is not None and dataset is not None:
         raise ValueError('pass either an embedded bundle or a dataset, not both')
     if bundle is None and not dataset:
         raise ValueError('a dataset path is required when no bundle is embedded')
     meta = load_manifest(bundle, verify_hashes=True) if bundle is not None else None
-    commit = colab_package.git_commit()
     encoded, digest, record = _blob(bundle, meta, commit)
     setup = (EXTRACT if dataset is None else DATASET).format(
         kit=KIT_DIR, blob=encoded, dataset=dataset)
@@ -241,17 +329,19 @@ def _prepare(bundle, dataset, reference):
 
 def kaggle_notebook(bundle, dataset=None, reference=False, task='qualify'):
     """The notebook form: the same cells, run by hand in a Kaggle editor."""
-    setup, digest, _, record = _prepare(bundle, dataset, reference)
+    setup, digest, _, record = _prepare(bundle, dataset, reference, task)
+    markdown = MARKDOWN_DECODE_AUDIT if task == 'decode-audit' else MARKDOWN
     return {
         'cells': [
-            {'cell_type': 'markdown', 'metadata': {}, 'source': MARKDOWN.splitlines(keepends=True)},
+            {'cell_type': 'markdown', 'metadata': {}, 'source': markdown.splitlines(keepends=True)},
             {'cell_type': 'code', 'metadata': {}, 'execution_count': None, 'outputs': [],
              'source': (PIN + setup).splitlines(keepends=True)},
             {'cell_type': 'code', 'metadata': {}, 'execution_count': None, 'outputs': [],
-             'source': GUARD.format(reference=bool(reference)).splitlines(keepends=True)},
+             'source': GUARD.format(reference=bool(reference),
+                                    claim=CLAIMS[task]).splitlines(keepends=True)},
             {'cell_type': 'code', 'metadata': {}, 'execution_count': None, 'outputs': [],
-             'source': LAUNCH.format(reference=bool(reference),
-                                     task=task).splitlines(keepends=True)},
+             'source': LAUNCH.format(reference=bool(reference), task=task,
+                                     weights=dataset or '').splitlines(keepends=True)},
             {'cell_type': 'code', 'metadata': {}, 'execution_count': None, 'outputs': [],
              'source': SUMMARY.splitlines(keepends=True)},
         ],
@@ -268,17 +358,20 @@ def kaggle_notebook(bundle, dataset=None, reference=False, task='qualify'):
 
 def kaggle_script(bundle, dataset=None, reference=False, task='qualify'):
     """The script form a `kaggle kernels push` runs unattended, in this order."""
-    setup, digest, _, record = _prepare(bundle, dataset, reference)
+    setup, digest, _, record = _prepare(bundle, dataset, reference, task)
+    title = ('Decode-policy degeneration audit on one Kaggle T4' if task == 'decode-audit'
+             else 'D1 dense qualification on one Kaggle T4')
     body = '\n'.join((
         '#!/usr/bin/env python3',
-        '"""D1 dense qualification on one Kaggle T4. Generated by kaggle.py."""',
+        f'"""{title}. Generated by kaggle.py."""',
         PIN.rstrip('\n'),
         '',
         setup.rstrip('\n'),
         '',
-        GUARD.format(reference=bool(reference)).rstrip('\n'),
+        GUARD.format(reference=bool(reference), claim=CLAIMS[task]).rstrip('\n'),
         '',
-        LAUNCH.format(reference=bool(reference), task=task).rstrip('\n'),
+        LAUNCH.format(reference=bool(reference), task=task,
+                      weights=dataset or '').rstrip('\n'),
         '# The controller writes qualification.json in its own finally block, so the\n'
         '# evidence is collected whether the run PASSed, rejected or failed.',
         '',
@@ -326,13 +419,18 @@ def package(bundle, output, dataset=None, reference=False, slug='kridaydave/faaf
         'embedded_sha256': digest, 'source_commit': colab_package.git_commit(),
         'sources_sha256': (record or {}).get('sources_sha256'),
         'git_dirty': (record or {}).get('git_dirty'),
-        'bundle': 'embedded' if dataset is None else f'dataset:{dataset}',
+        'bundle': 'weights-dataset' if task == 'decode-audit' else (
+            'embedded' if dataset is None else f'dataset:{dataset}'),
         'reference_device': bool(reference), 'provider': 'Kaggle kernel',
         'task': task, 'gpus_pinned': 1,
         'phase_caps': ({'compile': 420, 'guard': 900, 'compiled': 900, 'job': 2400}
                        if task == 'amortised' else
+                       {'hardware': 60, 'audit': 2400} if task == 'decode-audit' else
                        {'compile': 420, 'throughput': 300, 'job': 1100}),
-        'stop_processed_tokens_per_second': 6000.0}, indent=2) + '\n')
+        # The audit carries no throughput stop: it measures degeneracy at a fixed
+        # generation length, so a processed-token rate has nothing to clear here.
+        'stop_processed_tokens_per_second': (None if task == 'decode-audit' else 6000.0)},
+        indent=2) + '\n')
     return output
 
 
@@ -343,9 +441,12 @@ def main(argv=None):
     parser.add_argument('--dataset', help='Kaggle dataset path holding the bundle, e.g. '
                                           '/kaggle/input/d1-probe-bundle')
     parser.add_argument('--out', type=Path, required=True)
-    parser.add_argument('--task', choices=('qualify', 'amortised'), default='qualify',
+    parser.add_argument('--task', choices=('qualify', 'amortised', 'decode-audit'),
+                        default='qualify',
                         help='qualify runs the frozen gate batch; amortised runs the named '
-                             '24-update configuration with no threshold attached')
+                             '24-update configuration with no threshold attached; '
+                             'decode-audit runs the decode-policy degeneration audit against '
+                             'a weights dataset')
     parser.add_argument('--mode', choices=('script', 'notebook'), default='script',
                         help='script for `kaggle kernels push`, notebook for running cells by hand')
     parser.add_argument('--slug', default='kridaydave/faaf-d1-compile',
