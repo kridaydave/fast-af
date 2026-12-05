@@ -9,6 +9,7 @@ GPU-seconds. Maximum 32 updates, 600 seconds, with mandatory real T4 hardware.
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import time
 
@@ -44,6 +45,21 @@ def run(bundle, output, world_size=1, micro=8, backend='chunk', fused=False, mod
                            compile, compile_mode, reference)
         finally:
             d.close()
+
+
+def fx_cache_stats():
+    """Where Inductor's on-disk graph cache is and how many files it holds.
+
+    A compiled candidate's timed process should start on a cache a previous process
+    filled. Counting entries before and after the untimed warmup says whether it did,
+    which is the difference between an amortised lever and a second compile.
+    """
+    root = os.environ.get('TORCHINDUCTOR_CACHE_DIR')
+    if not root:
+        return {'dir': None, 'entries': None}
+    path = Path(root)
+    entries = sum(1 for item in path.rglob('*') if item.is_file()) if path.is_dir() else 0
+    return {'dir': root, 'entries': entries}
 
 
 def measure(d, bundle, output, micro, backend, fused, mode, warmup, window_updates, windows, wall_cap,
@@ -86,6 +102,10 @@ def measure(d, bundle, output, micro, backend, fused, mode, warmup, window_updat
               'staging': staging, 'torch_compile': compile, 'compile_mode': compile_mode,
               'deterministic_algorithms': torch.are_deterministic_algorithms_enabled(),
               'precision': 'fp16 autocast; fp32 state/solve/optimizer',
+              'fx_cache': {'before_warmup': cache_before, 'after_warmup': cache_after,
+                           'added_by_warmup': (None if cache_before['entries'] is None
+                                               or cache_after['entries'] is None else
+                                               cache_after['entries'] - cache_before['entries'])},
               'validation_included': False, 'checkpoint_included': False,
               'provenance': bundle_provenance(bundle, manifest),
               'source_sha256': {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
@@ -144,10 +164,12 @@ def measure(d, bundle, output, micro, backend, fused, mode, warmup, window_updat
                 'compute_seconds': computed_at - staged_at,
                 'step_seconds': ended - computed_at,
                 'stage_segments': dict(staged_update.segments)}
+    cache_before = fx_cache_stats()
     warm_begin = time.monotonic()
     warm = [update() for _ in range(warmup)]
     torch.cuda.synchronize(device)
     warmup_seconds = time.monotonic() - warm_begin
+    cache_after = fx_cache_stats()
     result['warmup'] = warm
     for window in range(windows):
         d.barrier(); torch.cuda.synchronize(device); torch.cuda.reset_peak_memory_stats(device)
@@ -244,13 +266,20 @@ def compile_only(d, bundle, output, micro, backend, fused, mode, supervision,
                                          clean_inputs=targets if supervision == 'all-blocks' else None)
             scaled_backward(scaler, loss.float() * count / staged.scored)
         loss_sum += (loss.float() * count).detach()
+    cache_before = fx_cache_stats()
     optimizer_step(model, optimizer, scheduler, scaler, 1.0)
     torch.cuda.synchronize(device)
     warm = time.monotonic() - wrapped_at
+    cache_after = fx_cache_stats()
     report = {'status': 'PASS', 'phase': 'compile', 'gpu': torch.cuda.get_device_name(device),
               'torch': torch.__version__, 'cuda': torch.version.cuda,
               'compile_mode': compile_mode, 'wrap_seconds': wrapped_at - begin,
               'first_update_seconds': warm, 'micro_batch': micro,
+              'fx_cache_dir': cache_after['dir'],
+              'fx_cache_entries': cache_after['entries'],
+              'fx_cache_added_by_first_update': (None if cache_before['entries'] is None
+                                                 or cache_after['entries'] is None else
+                                                 cache_after['entries'] - cache_before['entries']),
               'global_micro': micro, 'global_batch': 64,
               'peak_allocated_bytes_per_device': torch.cuda.max_memory_allocated(device),
               'peak_reserved_bytes_per_device': torch.cuda.max_memory_reserved(device),
