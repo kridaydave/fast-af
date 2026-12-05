@@ -127,6 +127,61 @@ profiler table and the `fast` and `alloc` candidates with it. Those are **UNMEAS
 not "not tried by choice", and the controller could not record `NOT_TRIED_BUDGET`
 because it died with the VM.
 
+## Measured on one T4, 2026-12-04: the compile batch (second session)
+
+Merged master `604215d`, one Colab T4 through the CLI, the record's configuration, the
+frozen recipe per condition in its own process. Every row below is MEASURED on the
+synthetic fixture; retained at
+[2026-12-04-compile-batch](../.verify/d1-two-t4-dense/kit/2026-12-04-compile-batch/).
+
+| Condition | Wall s | Wall processed/s | Steady processed/s | stage s | compute s | Peak allocated B | Numerics |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| `guard` (baseline) | 152.293 | **5,163.92** | 6,099.95 | 0.0259 | 21.409 | 8,151,225,344 | the record's own rows |
+| `prefetch` | 151.751 | **5,182.40** | 6,102.24 | 0.0584 | 21.429 | 8,153,453,568 | bit-identical to `guard` |
+| `compiled` | — | — | — | — | — | — | **UNMEASURED** |
+| `prebuilt-repeated` | — | — | — | — | — | — | **UNMEASURED** |
+
+**The instrument check passes.** `guard` reproduces the record's `masked_ce` sequence to
+four decimals (10.5035, 10.4883, 10.4699, 10.4623, 10.4624, 10.4532) and its rate within
+0.15% (5,163.92 against 5,171.93 wall).
+
+**`prefetch` does not clear the gate, and its mechanism costs rather than saves.** Its
+`masked_ce` and `grad_norm` rows are identical to `guard`'s, so it is the same arithmetic
+— but it gains **+18.48 processed/s = +0.36% of wall**, against the 16.3% the stop
+requires, and its stage segment is **0.0584 s against `guard`'s 0.0259 s**: the worker
+thread and its hand-off cost more than the staging it moves off the timed path. Reported
+as a measured zero for this configuration, not as a candidate that needs tuning.
+
+**`compiled` is UNMEASURED because the compile does not fit the phase budget.** The phase
+died at its 300 s cap with one Inductor line in its log — "Not enough SMs to use
+max_autotune_gemm mode" — and no update row: compilation on the first forward consumed the
+whole phase. The tolerance below the run was never exercised, because no `compiled` number
+exists to test it against. This is a harness fact, not a verdict on the lever: the compute
+is 99.66% of the update and nothing in the tree had ever compiled it.
+
+**`prebuilt-repeated` never ran:** `SKIP_BUDGET`, 222 s remaining against a 300 s phase cap.
+The control is UNMEASURED, and with it the question of whether the screen's 11.368 s per
+update is the staging structure or the repeated data. The record's own 1.94× therefore still
+stands unexplained, and this session did not close it.
+
+**Harness defects this run exposed, both mine, both to fix before the next run:**
+
+1. A phase whose *diagnostic* fails after its numbers land is recorded `FAIL` and the
+   controller then refuses to read the default candidate's verdict — so `guard` measured
+   5,163.92 and `qualification.json` still says `FAIL`. A failed profile must not void a
+   landed measurement; the phase status has to reflect the measurement, with the profile
+   reported beside it.
+2. A candidate that compiles needs its own phase budget. `throughput` is one 300 s cap for
+   load, compile, warmup and three windows at ~22 s per update; a compile phase cannot live
+   inside it.
+
+**Session cost:** 10:38:05–10:52:58 UTC, **893 s held = 0.248 h** of the 1,200 s provider
+cap (0.333 h by the declared cap). Phases: hardware 4.18, screen-micro08 15.88 (OOM),
+screen-micro04 47.13 (PASS, rejected on memory: 14,134,778,368 B over the 13,291,523,276 B
+margin), screen-micro02 50.81, resume 110.16 (PASS), throughput-guard 175.07 (numbers
+landed, status FAIL), throughput-compiled 300.00 (cap, no numbers), throughput-prefetch
+157.89 (PASS), throughput-prebuilt-repeated `SKIP_BUDGET`.
+
 ## Two arithmetic slips in the prose, not in the numbers
 
 The issue brief and the README summarise the record as "127.53 s of measured
