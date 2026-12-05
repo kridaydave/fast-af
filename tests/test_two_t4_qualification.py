@@ -441,3 +441,47 @@ def test_inductor_cache_counts_say_whether_a_warmup_recompiled(tmp_path, monkeyp
     assert fx_cache_stats()['entries'] == 1
     (cache / 'sub' / 'two').write_text('y')
     assert fx_cache_stats()['entries'] == 2
+
+
+def test_the_amortised_configuration_reports_a_rate_and_no_threshold(tmp_path):
+    """24 timed updates, both poolings, and clears_stop None: a named configuration, no bar."""
+    from experiments.d1_two_t4.amortised import (CONFIGURATION, TIMED_UPDATES,
+                                                 condition_row)
+    windows = [{'window': index, 'seconds': 56.0, 'gpu_seconds': 56.0, 'consumed': 131072,
+                'processed': 262144, 'scored': 65557, 'skipped': 0,
+                'peak_allocated_per_rank': 10, 'peak_reserved_per_rank': 20,
+                'updates': [{'seconds': 7.0, 'stage_seconds': 0.02,
+                             'compute_seconds': 6.9, 'step_seconds': 0.04}
+                            for _ in range(8)]}
+               for index in range(3)]
+    benchmark = {'windows': windows, 'timed_seconds': 168.0, 'warmup_seconds': 6.0,
+                 'fx_cache': {'added_by_warmup': 0}}
+    row = condition_row('compiled', benchmark, seconds_including_untimed=180.0)
+    assert row['timed_updates'] == TIMED_UPDATES == 24
+    assert row['processed_tokens'] == 786432
+    assert abs(row['processed_input_tokens_per_second_wall'] - 786432 / 168.0) < 1e-9
+    assert abs(row['processed_input_tokens_per_second_steady_windows'] - 262144 / 56.0) < 1e-9
+    assert row['clears_stop'] is None and row['gate_verdict'].startswith('named configuration')
+    assert row['timed_seconds_per_update'] == 7.0 and len(row['updates']) == 24
+    assert row['fx_cache'] == {'added_by_warmup': 0}
+    assert CONFIGURATION.startswith('compiled-amortised')
+
+
+def test_the_kernel_can_run_the_amortised_task_instead_of_the_gate(tmp_path):
+    """A task switch, not a second gate: the amortised kernel asserts no stop and keeps caps."""
+    from experiments.d1_two_t4.kaggle import KERNEL, package as package_kaggle
+    from experiments.d1_two_t4.synthetic_bundle import build
+
+    bundle = tmp_path / 'fixture'
+    build(bundle, train_sequences=4, validation_sequences=1)
+    out = package_kaggle(bundle, tmp_path / 'kit', task='amortised')
+    source = (out / KERNEL).read_text()
+    compile(source, KERNEL, 'exec')
+    assert "TASK = 'amortised'" in source
+    assert 'experiments.d1_two_t4.amortised' in source
+    assert 'experiments.d1_two_t4.qualify' in source   # the hardware probe still comes from it
+    assert 'amortised.json' in source
+    record = json.loads((out / 'package.json').read_text())
+    assert record['task'] == 'amortised'
+    assert record['phase_caps'] == {'compile': 420, 'guard': 900, 'compiled': 900, 'job': 2400}
+    assert record['stop_processed_tokens_per_second'] == 6000.0

@@ -120,12 +120,24 @@ BUNDLE = root / "src" / "probe-bundle"
 ATTEMPT_CAP = 1200   # recorded provider cap, seconds
 JOB_CAP = 1100       # internal phase budget, seconds
 WORLD_SIZE = 1       # 1 = one GPU; 2 is the documented paired-T4 option
+GLOBAL_MICRO = 2     # the micro-batch the frozen gate selected on this shape
 REFERENCE = {reference!r}
 
-command = [sys.executable, "-u", "-m", "experiments.d1_two_t4.qualify",
-           "--bundle", str(BUNDLE), "--out", str(root / "run"),
-           "--world-size", str(WORLD_SIZE), "--attempt-cap", str(ATTEMPT_CAP),
-           "--job-cap", str(JOB_CAP)] + (["--reference-device"] if REFERENCE else [])
+TASK = {task!r}
+if TASK == 'amortised':
+    # A named configuration with no threshold: guard and compiled over 24 timed
+    # updates, so the one-time compile is amortised instead of judged inside a
+    # six-update window. The frozen gate is not reproduced and no bar is attached.
+    module = "experiments.d1_two_t4.amortised"
+    command = [sys.executable, "-u", "-m", module, "--bundle", str(BUNDLE),
+               "--out", str(root / "run"), "--micro", str(GLOBAL_MICRO)]
+else:
+    module = "experiments.d1_two_t4.qualify"
+    command = [sys.executable, "-u", "-m", module,
+               "--bundle", str(BUNDLE), "--out", str(root / "run"),
+               "--world-size", str(WORLD_SIZE), "--attempt-cap", str(ATTEMPT_CAP),
+               "--job-cap", str(JOB_CAP)]
+command += (["--reference-device"] if REFERENCE else [])
 process = subprocess.Popen(command, cwd=root / "src", stdout=subprocess.PIPE,
                            stderr=subprocess.STDOUT, text=True)
 for line in process.stdout:
@@ -135,10 +147,17 @@ print("CONTROLLER_EXIT", process.wait())
 
 SUMMARY = '''import json, zipfile
 from pathlib import Path
-result = json.loads((root / "run" / "qualification.json").read_text())
-print(json.dumps(result.get("metrics", {}), indent=2))
-print(json.dumps({"verdict": result.get("verdict"), "device": result.get("device"),
-                  "phases": result.get("phases")}, indent=2))
+if TASK == 'amortised':
+    result = json.loads((root / "run" / "amortised.json").read_text())
+    print(json.dumps({"configuration": result.get("configuration"),
+                      "timed_updates": result.get("timed_updates"),
+                      "conditions": result.get("conditions"), "lever": result.get("lever"),
+                      "phases": result.get("phases")}, indent=2))
+else:
+    result = json.loads((root / "run" / "qualification.json").read_text())
+    print(json.dumps(result.get("metrics", {}), indent=2))
+    print(json.dumps({"verdict": result.get("verdict"), "device": result.get("device"),
+                      "phases": result.get("phases")}, indent=2))
 out = Path("/kaggle/working") if Path("/kaggle/working").is_dir() else Path.cwd()
 evidence = out / "d1-dense-evidence.zip"
 with zipfile.ZipFile(evidence, "w", zipfile.ZIP_DEFLATED) as archive:
@@ -220,7 +239,7 @@ def _prepare(bundle, dataset, reference):
     return setup, digest, commit, record
 
 
-def kaggle_notebook(bundle, dataset=None, reference=False):
+def kaggle_notebook(bundle, dataset=None, reference=False, task='qualify'):
     """The notebook form: the same cells, run by hand in a Kaggle editor."""
     setup, digest, _, record = _prepare(bundle, dataset, reference)
     return {
@@ -231,7 +250,8 @@ def kaggle_notebook(bundle, dataset=None, reference=False):
             {'cell_type': 'code', 'metadata': {}, 'execution_count': None, 'outputs': [],
              'source': GUARD.format(reference=bool(reference)).splitlines(keepends=True)},
             {'cell_type': 'code', 'metadata': {}, 'execution_count': None, 'outputs': [],
-             'source': LAUNCH.format(reference=bool(reference)).splitlines(keepends=True)},
+             'source': LAUNCH.format(reference=bool(reference),
+                                     task=task).splitlines(keepends=True)},
             {'cell_type': 'code', 'metadata': {}, 'execution_count': None, 'outputs': [],
              'source': SUMMARY.splitlines(keepends=True)},
         ],
@@ -246,7 +266,7 @@ def kaggle_notebook(bundle, dataset=None, reference=False):
     }, digest
 
 
-def kaggle_script(bundle, dataset=None, reference=False):
+def kaggle_script(bundle, dataset=None, reference=False, task='qualify'):
     """The script form a `kaggle kernels push` runs unattended, in this order."""
     setup, digest, _, record = _prepare(bundle, dataset, reference)
     body = '\n'.join((
@@ -258,7 +278,7 @@ def kaggle_script(bundle, dataset=None, reference=False):
         '',
         GUARD.format(reference=bool(reference)).rstrip('\n'),
         '',
-        LAUNCH.format(reference=bool(reference)).rstrip('\n'),
+        LAUNCH.format(reference=bool(reference), task=task).rstrip('\n'),
         '# The controller writes qualification.json in its own finally block, so the\n'
         '# evidence is collected whether the run PASSed, rejected or failed.',
         '',
@@ -285,19 +305,19 @@ def kernel_metadata(slug, dataset=None):
 
 
 def package(bundle, output, dataset=None, reference=False, slug='kridaydave/faaf-d1-compile',
-            mode='script'):
+            mode='script', task='qualify'):
     """Write the kernel directory: the script or notebook, the metadata and the record."""
     if mode not in ('script', 'notebook'):
         raise ValueError('mode must be script or notebook')
     output = Path(output)
     output.mkdir(parents=True, exist_ok=False)
     if mode == 'script':
-        body, digest, record = kaggle_script(bundle, dataset, reference)
+        body, digest, record = kaggle_script(bundle, dataset, reference, task)
         (output/KERNEL).write_text(body)
         (output/METADATA).write_text(json.dumps(kernel_metadata(slug, dataset), indent=2) + '\n')
         artifact = KERNEL
     else:
-        notebook, digest = kaggle_notebook(bundle, dataset, reference)
+        notebook, digest = kaggle_notebook(bundle, dataset, reference, task)
         record = None
         (output/NOTEBOOK).write_text(json.dumps(notebook, indent=1) + '\n')
         artifact = NOTEBOOK
@@ -308,7 +328,10 @@ def package(bundle, output, dataset=None, reference=False, slug='kridaydave/faaf
         'git_dirty': (record or {}).get('git_dirty'),
         'bundle': 'embedded' if dataset is None else f'dataset:{dataset}',
         'reference_device': bool(reference), 'provider': 'Kaggle kernel',
-        'gpus_pinned': 1, 'phase_caps': {'compile': 420, 'throughput': 300, 'job': 1100},
+        'task': task, 'gpus_pinned': 1,
+        'phase_caps': ({'compile': 420, 'guard': 900, 'compiled': 900, 'job': 2400}
+                       if task == 'amortised' else
+                       {'compile': 420, 'throughput': 300, 'job': 1100}),
         'stop_processed_tokens_per_second': 6000.0}, indent=2) + '\n')
     return output
 
@@ -320,6 +343,9 @@ def main(argv=None):
     parser.add_argument('--dataset', help='Kaggle dataset path holding the bundle, e.g. '
                                           '/kaggle/input/d1-probe-bundle')
     parser.add_argument('--out', type=Path, required=True)
+    parser.add_argument('--task', choices=('qualify', 'amortised'), default='qualify',
+                        help='qualify runs the frozen gate batch; amortised runs the named '
+                             '24-update configuration with no threshold attached')
     parser.add_argument('--mode', choices=('script', 'notebook'), default='script',
                         help='script for `kaggle kernels push`, notebook for running cells by hand')
     parser.add_argument('--slug', default='kridaydave/faaf-d1-compile',
@@ -328,7 +354,8 @@ def main(argv=None):
                         help='write the kernel for a non-T4 host; its verdict is '
                              'REFERENCE_ONLY_DEVICE and never clears the 6,000 T4 stop')
     args = parser.parse_args(argv)
-    package(args.bundle, args.out, args.dataset, args.reference_device, args.slug, args.mode)
+    package(args.bundle, args.out, args.dataset, args.reference_device, args.slug, args.mode,
+            args.task)
     return 0
 
 
