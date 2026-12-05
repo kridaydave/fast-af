@@ -669,5 +669,8 @@ def load_smoldlm(repo: str, block_size: int, steps: int, confidence: float,
     # for tests and the profiling script; the loop itself never touches it
     backend.model = model
     backend.device = dev
+    # recorded so a decode audit can read the effective dtype back off the
+    # live backend and compare it to its frozen policy (bench/decode_policy.py)
+    backend.dtype = dtype
     backend.model_source_sha256 = source_hash
     return backend
