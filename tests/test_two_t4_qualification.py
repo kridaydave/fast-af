@@ -2,14 +2,17 @@ import ast
 import json
 from pathlib import Path
 import re
+import zipfile
 
 import pytest
 import torch
 
-from experiments.d1_two_t4.package import NOTEBOOK, package
+from experiments.d1_two_t4.package import (NOTEBOOK, package, provenance_record,
+                                           sources_sha256)
 from experiments.d1_two_t4.qualify import (RECORD_PROCESSED_TOKENS_PER_SECOND, continuity,
                                            device_report, rng_state_equal, select_micro,
-                                           summarize_candidate, summarize_windows, verdict_from)
+                                           summarize_candidate, summarize_windows, verdict_from,
+                                           write_evidence)
 from scripts.prepare_corpus import filehash, write_manifest
 from scripts.train_diffusion import (SPECIAL_IDS, ShardLoader, TrainConfig, scaled_backward,
                                      stage_update)
@@ -398,3 +401,43 @@ def test_kaggle_package_embeds_the_kit_names_the_device_and_keeps_the_bound(tmp_
                        if cell['cell_type'] == 'markdown')
     assert 'Tesla T4' in markdown and 'REFERENCE_ONLY_DEVICE' in markdown
     assert 'no dataset and no internet' in ' '.join(markdown.split())
+
+
+def test_the_evidence_zip_carries_the_host_record_and_the_source_hash():
+    """A rate without its card, torch build and embedded-tree hash is not evidence."""
+    import tempfile
+    run = Path(tempfile.mkdtemp()) / 'run'
+    run.mkdir()
+    (run / 'qualification.json').write_text('{"status": "PASS"}\n')
+    (run / 'phases.json').write_text('[]\n')
+    (run / 'ignored.bin').write_bytes(b'not carried')
+    evidence = write_evidence(run)                       # no host record yet
+    with zipfile.ZipFile(evidence) as archive:
+        assert sorted(archive.namelist()) == ['phases.json', 'qualification.json']
+    (run.parent / 'host.json').write_text('{"gpu": {"visible": 1}}\n')
+    evidence = write_evidence(run)
+    with zipfile.ZipFile(evidence) as archive:
+        assert 'host.json' in archive.namelist()
+
+    files = {'a.py': b'one', 'b.py': b'two'}
+    first = sources_sha256(files)
+    assert first == sources_sha256(dict(reversed(list(files.items()))))
+    assert first != sources_sha256({'a.py': b'one', 'b.py': b'two '})
+    record = provenance_record(files)
+    assert record['sources_sha256'] == first and record['files'] == 2
+    assert record['git_dirty'] in (True, False, None)
+
+
+def test_inductor_cache_counts_say_whether_a_warmup_recompiled(tmp_path, monkeypatch):
+    """The warmup's cache delta is the fact that separates a warm start from a recompile."""
+    from scripts.benchmark_d1_parallel import fx_cache_stats
+
+    monkeypatch.delenv('TORCHINDUCTOR_CACHE_DIR', raising=False)
+    assert fx_cache_stats() == {'dir': None, 'entries': None}
+    cache = tmp_path / 'cache'
+    (cache / 'sub').mkdir(parents=True)
+    (cache / 'one').write_text('x')
+    monkeypatch.setenv('TORCHINDUCTOR_CACHE_DIR', str(cache))
+    assert fx_cache_stats()['entries'] == 1
+    (cache / 'sub' / 'two').write_text('y')
+    assert fx_cache_stats()['entries'] == 2

@@ -166,6 +166,41 @@ assert process.returncode == 0
     }
 
 
+def git_dirty():
+    try:
+        return bool(subprocess.check_output(['git', 'status', '--porcelain'], cwd=SOURCE,
+                                            text=True, stderr=subprocess.DEVNULL).strip())
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def embedded_files(bundle, meta):
+    """The exact bytes the kit embeds: sources first, then the bundle, sorted by name."""
+    files = {name: path.read_bytes() for name, path in sorted(collect_sources().items())}
+    if bundle is not None:
+        for name, path in sorted(bundle_files(bundle, meta).items()):
+            files['probe-bundle/' + name] = path.read_bytes()
+    return files
+
+
+def sources_sha256(files):
+    """A hash of what is embedded, so provenance survives building from an uncommitted tree.
+
+    The commit is not enough: a kernel packaged from a dirty worktree records a commit
+    that does not contain the code it ran. This hash does.
+    """
+    digest = hashlib.sha256()
+    for name, data in sorted(files.items()):
+        digest.update(name.encode() + b'\0' + hashlib.sha256(data).hexdigest().encode() + b'\n')
+    return digest.hexdigest()
+
+
+def provenance_record(files):
+    """The three facts a run must be able to name: what was embedded, from which tree."""
+    return {'sources_sha256': sources_sha256(files), 'git_head': git_commit(),
+            'git_dirty': git_dirty(), 'files': len(files)}
+
+
 def package(bundle, output, owner=None, slug='d1-dense-qualification'):
     bundle, output = Path(bundle), Path(output)
     meta = load_manifest(bundle, verify_hashes=True)
@@ -188,7 +223,8 @@ def package(bundle, output, owner=None, slug='d1-dense-qualification'):
             archive.write(path, 'probe-bundle/' + name)
         archive.writestr('BUILD.json', json.dumps({
             'source_commit': commit,
-            'embedded_sha256': hashlib.sha256(buffer.getvalue()).hexdigest()}) + '\n')
+            'embedded_sha256': hashlib.sha256(buffer.getvalue()).hexdigest(),
+            **provenance_record(embedded_files(bundle, meta))}) + '\n')
     blob = base64.b64encode(buffer.getvalue()).decode('ascii')
     (output/NOTEBOOK).write_text(json.dumps(notebook_payload(blob), indent=1) + '\n',
                                  encoding='utf-8')

@@ -610,6 +610,8 @@ def measure_candidates(out, phases, bundle, micro, backend, world_size, started,
                        total_memory, reference=False):
     """Time each pure-overhead candidate with the frozen recipe, in its own process."""
     candidates, baseline = [], None
+    inductor_cache = out/'inductor-cache'
+    inductor_cache.mkdir(parents=True, exist_ok=True)
     batch = tuple(spec for spec in THROUGHPUT_CANDIDATES if spec['name'] in THROUGHPUT_BATCH)
     for spec in (BASELINE_SPEC, *batch):
         path = out/f"throughput-{spec['name']}.json"
@@ -634,7 +636,9 @@ def measure_candidates(out, phases, bundle, micro, backend, world_size, started,
                                  'all-blocks', '--staging', 'guarded', '--compile-only',
                                  '--compile-mode', spec.get('compile_mode', 'default'),
                                  world_size=world_size)
-            compile_env = {'TORCHINDUCTOR_FX_GRAPH_CACHE': '1'}
+            compile_env = {'TORCHINDUCTOR_FX_GRAPH_CACHE': '1',
+                           'TORCHINDUCTOR_CACHE_DIR': str(inductor_cache),
+                           'TORCH_LOGS': 'fx_graph_cache'}
             compile_code = phase(out, phases, f"compile-{spec['name']}", compile_argv,
                                  PHASE_CAPS['compile'], started, required=False,
                                  job_cap=job_cap, extra_env=compile_env)
@@ -656,7 +660,9 @@ def measure_candidates(out, phases, bundle, micro, backend, world_size, started,
                      PHASE_CAPS['throughput'], started, required=False, job_cap=job_cap,
                      extra_env={**({'PYTORCH_CUDA_ALLOC_CONF': spec['allocator']}
                                    if spec['allocator'] else {}),
-                                **({'TORCHINDUCTOR_FX_GRAPH_CACHE': '1'}
+                                **({'TORCHINDUCTOR_FX_GRAPH_CACHE': '1',
+                                   'TORCHINDUCTOR_CACHE_DIR': str(inductor_cache),
+                                   'TORCH_LOGS': 'fx_graph_cache'}
                                    if spec.get('compile') else {})} or None)
         if code != 0 or not path.exists():
             candidates.append({'name': spec['name'], 'staging': spec['staging'],
@@ -674,6 +680,10 @@ def measure_candidates(out, phases, bundle, micro, backend, world_size, started,
             report = json.loads(compile_report.read_text())
             row['compile_wrap_seconds'] = report.get('wrap_seconds')
             row['compile_first_update_seconds'] = report.get('first_update_seconds')
+            row['fx_cache'] = {'dir': report.get('fx_cache_dir'),
+                               'entries_after_compile': report.get('fx_cache_entries'),
+                               'hits': report.get('fx_cache_hits'),
+                               'misses': report.get('fx_cache_misses')}
         if spec['name'] == BASELINE_CANDIDATE:
             baseline = row['processed_input_tokens_per_second']
         candidates.append(row)
@@ -719,6 +729,25 @@ def verdict_from(chosen, resume, device):
         'note': ('short bounded screen, not production P0; quality, long-run AMP '
                  'stability and full-corpus validation remain UNMEASURED')}
     return status, throughput, verdict
+
+
+def write_evidence(out):
+    """Zip one run's text artifacts, plus the host record written beside it.
+
+    The host record is written by the notebook or the kernel, not by the controller,
+    and it carries the card, the torch build and the embedded-tree hash. Without it
+    the zip cannot say which device and which sources a rate belongs to.
+    """
+    out = Path(out)
+    evidence = out.parent/'d1-dense-evidence.zip'
+    with zipfile.ZipFile(evidence, 'w', zipfile.ZIP_DEFLATED) as archive:
+        for path in sorted(out.rglob('*')):
+            if path.is_file() and path.suffix in ('.json', '.log', '.txt'):
+                archive.write(path, str(path.relative_to(out)))
+        host_path = out.parent/'host.json'
+        if host_path.is_file():
+            archive.write(host_path, 'host.json')
+    return evidence
 
 
 def run(bundle, out, world_size=1, backend=None, job_cap=JOB_CAP_SECONDS,
@@ -768,6 +797,8 @@ def run(bundle, out, world_size=1, backend=None, job_cap=JOB_CAP_SECONDS,
             result['session'] = host.get('session')
             result['source_commit'] = host.get('source_commit') or result['git_commit']
             result['embedded_sha256'] = host.get('embedded_sha256')
+            result['sources_sha256'] = host.get('sources_sha256')
+            result['git_dirty'] = host.get('git_dirty')
         phase(out, phases, 'hardware',
               ['-m', 'experiments.d1_two_t4.qualify', '--phase', 'hardware', '--out', str(out),
                *(['--reference-device'] if reference else [])],
@@ -875,11 +906,9 @@ def run(bundle, out, world_size=1, backend=None, job_cap=JOB_CAP_SECONDS,
             path = out/'resume'/name
             if path.is_dir():
                 shutil.rmtree(path, ignore_errors=True)
-        evidence = out.parent/'d1-dense-evidence.zip'
-        with zipfile.ZipFile(evidence, 'w', zipfile.ZIP_DEFLATED) as archive:
-            for path in sorted(out.rglob('*')):
-                if path.is_file() and path.suffix in ('.json', '.log', '.txt'):
-                    archive.write(path, str(path.relative_to(out)))
+        evidence = write_evidence(out)
+        print('SOURCES:', result.get('sources_sha256'), 'GIT', result.get('git_dirty'),
+              flush=True)
         print('VERDICT:', json.dumps(result.get('verdict'), sort_keys=True), flush=True)
         print('METRICS:', json.dumps(result.get('metrics'), sort_keys=True), flush=True)
         print('EVIDENCE:', evidence, flush=True)
