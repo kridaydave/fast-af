@@ -16,6 +16,12 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Full history: tests/test_token_baseline.py pins a historical sampler by
+          # commit (b741770) and resolves it with `git rev-parse --verify`, so a
+          # single-commit shallow clone fails two tests for a reason that has
+          # nothing to do with the code under test.
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
