@@ -72,7 +72,10 @@ def test_the_gate_tasks_keep_their_caps_and_their_stop(tmp_path):
     assert gate['stop_processed_tokens_per_second'] == 6000.0
     amortised = json.loads((package_kaggle(bundle, tmp_path / 'amortised',
                                            task='amortised')/'package.json').read_text())
-    assert amortised['phase_caps'] == {'compile': 420, 'guard': 900, 'compiled': 900,
+    # The amortised phases are 630 s because the bounded probe's own wall ceiling is
+    # 600 s and it RAISES when reached, so the configuration's cap has to sit just
+    # above that ceiling rather than at a round 900 that the instrument refuses.
+    assert amortised['phase_caps'] == {'compile': 420, 'guard': 630, 'compiled': 630,
                                        'job': 2400}
     assert amortised['stop_processed_tokens_per_second'] == 6000.0
 
