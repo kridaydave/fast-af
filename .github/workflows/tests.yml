@@ -1,0 +1,49 @@
+# The only count anyone can trust on this repository: a runner, one python, the
+# pinned requirements. Until this existed the checks were `Repowise review` and
+# `CodeRabbit` (skipped), so a green rollup meant a reviewer answered, never that
+# the suite ran.
+name: tests
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+
+jobs:
+  pytest:
+    name: pytest (python 3.13, cpu torch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: |
+            requirements-data.txt
+            requirements-test.txt
+      - name: Install
+        # Torch is the CPU wheel and unpinned, as the crew's venv-build-port.sh
+        # builds it: this is a CPU reference suite and a CUDA wheel would be a
+        # different environment. The install time is recorded rather than trimmed;
+        # dropping torch would be cheaper and would test nothing.
+        run: |
+          python -m pip install --upgrade pip
+          /usr/bin/time -f 'requirements-data+test: %E' python -m pip install -q \
+            -r requirements-data.txt -r requirements-test.txt
+          /usr/bin/time -f 'pyyaml pytest: %E' python -m pip install -q pyyaml pytest
+          /usr/bin/time -f 'torch cpu wheel: %E' python -m pip install -q torch \
+            --index-url https://download.pytorch.org/whl/cpu
+          python -m pip list --format=freeze | grep -Ei \
+            '^(torch|numpy|safetensors|tokenizers|pytest|pyyaml|datasets|pyarrow)=='
+      - name: Test
+        # Collection errors and an empty run are both fatal: pytest exits 2 on a
+        # collection error and 5 when it collects nothing, so a run that tests
+        # nothing cannot report success. `--strict-markers` and `--strict-config`
+        # make a typo in the config an error rather than a silently skipped test.
+        env:
+          OMP_NUM_THREADS: "1"
+        run: |
+          python -m pytest tests -q --tb=short -p no:cacheprovider \
+            --strict-markers --strict-config
