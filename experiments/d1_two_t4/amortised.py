@@ -8,8 +8,8 @@ amortised: the same code measures 3.68x on timed compute and reports below the s
 because the window contains a cost a training run pays once.
 
 This run is a **second, named configuration** with no threshold attached. It measures
-`guard` and `compiled` over **24 timed updates** instead of six, so the one-time cost
-is amortised over four times the work, and it reports:
+`guard` and `compiled` over **18 timed updates** instead of six, so the one-time cost
+is amortised over three times the work, and it reports:
 
 - each condition's wall and steady-window rates with the update count they cover,
 - the timed and untimed seconds, so the one-time cost stays visible rather than hidden
@@ -19,8 +19,11 @@ is amortised over four times the work, and it reports:
   needs a baseline for this recipe before it can have one, and choosing it is not this
   run's to do.
 
-Caps are stated for this configuration and are not the frozen gate's: 900 s per timed
-condition, 420 s for the compile, inside a 2,400 s job budget. Thresholds, tolerance
+Caps are stated for this configuration and are not the frozen gate's: a 630 s phase per
+timed condition, of which the probe's own 600 s wall ceiling takes 570 s after its
+30 s boot allowance, and 420 s for the compile, inside a 2,400 s job budget. The
+probe raises when its wall cap is reached, so the update count has to fit rather than
+be truncated — which is what an 870 s wall cap into a 600 s ceiling got wrong. Thresholds, tolerance
 and the six-update gate are untouched and are not reproduced here.
 """
 from __future__ import annotations
@@ -36,14 +39,25 @@ if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from experiments.d1_two_t4.qualify import (SCHEMA, SOURCE, child, kill_process_tree,
                                            load_manifest, bundle_vocab)
+from scripts.benchmark_d1_parallel import WALL_CAP_CEILING, validate_settings
 
 CONFIGURATION = 'compiled-amortised/v1'
-TIMED_UPDATES = 24           # 3 windows of 8, against the frozen gate's 6
-PHASE_CAPS = {'hardware': 60, 'compile': 420, 'guard': 900, 'compiled': 900}
+# 3 windows of 6 = 18 timed updates against the frozen gate's 6. Not 24: the bounded
+# probe's own wall ceiling is 600 s and it RAISES when it is reached, so a 24-update
+# guard pass at the measured ~25.7 s/update would abort the phase rather than report
+# 24. 18 keeps ~110 s of margin on the slower condition and still amortises the
+# one-time compile over three times the gate's work.
+TIMED_UPDATES = 18
+PHASE_CAPS = {'hardware': 60, 'compile': 420, 'guard': 630, 'compiled': 630}
 JOB_CAP = 2400
 WARMUP_UPDATES = 1
 WINDOWS = 3
-UPDATES_PER_WINDOW = 8
+UPDATES_PER_WINDOW = 6
+
+
+def wall_cap_for(phase_cap):
+    """The probe's wall budget never exceeds its own ceiling, whatever our phase cap is."""
+    return min(phase_cap - 30, WALL_CAP_CEILING)
 
 
 def phase(out, rows, name, argv, cap, started, extra_env=None):
@@ -74,6 +88,23 @@ def phase(out, rows, name, argv, cap, started, extra_env=None):
     (out/'phases.json').write_text(json.dumps(rows, indent=2) + '\n')
     print(json.dumps(row), flush=True)
     return code
+
+
+def condition_arguments(bundle, path, micro, backend, cap, extra, reference=False):
+    """The exact argv one condition runs with, built in one place so it can be validated."""
+    argv = [str(SOURCE/'scripts'/'benchmark_d1_parallel.py'),
+            '--bundle', str(bundle), '--world-size', '1', '--micro', str(micro),
+            '--backend', backend, '--fused', '--supervision', 'all-blocks',
+            '--warmup', str(WARMUP_UPDATES), '--windows', str(WINDOWS),
+            '--window-updates', str(UPDATES_PER_WINDOW),
+            '--out', str(path), '--wall-cap', str(wall_cap_for(cap)), *extra]
+    if reference:
+        argv.append('--reference-device')
+    validate_settings(world_size=1, micro=micro, warmup=WARMUP_UPDATES,
+                      window_updates=UPDATES_PER_WINDOW, windows=WINDOWS,
+                      wall_cap=wall_cap_for(cap), mode='uniform',
+                      supervision='all-blocks', staging='guarded', compile_mode='default')
+    return argv
 
 
 def condition_row(name, benchmark, seconds_including_untimed):
@@ -135,12 +166,6 @@ def run(bundle, out, micro, backend, reference=False):
             raise RuntimeError(f"device is {result['device']['names'][0]}, not a Tesla T4")
         if backend is None:
             backend = 'chunk-tc' if hardware.get('tensorcore_bmm') else 'chunk'
-        common_run = ['--bundle', str(bundle), '--world-size', '1', '--micro', str(micro),
-                      '--backend', backend, '--fused', '--supervision', 'all-blocks',
-                      '--warmup', str(WARMUP_UPDATES), '--windows', str(WINDOWS),
-                      '--window-updates', str(UPDATES_PER_WINDOW)]
-        if reference:
-            common_run.append('--reference-device')
         conditions = []
         for name, extra, cap, phase_env in (
                 ('guard', ['--staging', 'guarded'], PHASE_CAPS['guard'], None),
@@ -166,8 +191,7 @@ def run(bundle, out, micro, backend, reference=False):
                     break
             path = out/f'{name}.json'
             path.unlink(missing_ok=True)
-            argv = [str(SOURCE/'scripts'/'benchmark_d1_parallel.py'), *common_run,
-                    '--out', str(path), '--wall-cap', str(cap - 30), *extra]
+            argv = condition_arguments(bundle, path, micro, backend, cap, extra, reference)
             begin = time.monotonic()
             code = phase(out, phases, name, argv, cap, started, phase_env)
             elapsed = time.monotonic() - begin

@@ -25,18 +25,35 @@ from scripts.train_diffusion import (TrainConfig, ShardLoader, Prefetch, block_d
     scaled_backward)
 
 
-def run(bundle, output, world_size=1, micro=8, backend='chunk', fused=False, mode='uniform',
-        warmup=4, window_updates=4, windows=3, wall_cap=600, supervision='frontier',
-        staging='guarded', profile=None, compile=False, compile_mode='default',
-        reference=False):
+WALL_CAP_CEILING = 600
+
+
+def validate_settings(*, world_size, micro, warmup, window_updates, windows, wall_cap,
+                      mode, supervision, staging, compile_mode):
+    """The bounded probe's own limits, in one place so a caller can be checked against them.
+
+    A caller that builds these arguments from its own budget instead of asking this
+    function is how a 900 s phase passed an 870 s wall cap into a 600 s ceiling and
+    died before loading a model. Any new caller validates here, in a test, first.
+    """
     if (world_size not in (1, 2) or micro not in (1, 2, 4, 8, 16) or 64 % micro or micro % world_size
             or not 1 <= warmup <= 4 or not 1 <= windows <= 3 or not 1 <= window_updates <= 8
-            or warmup + windows * window_updates > 32 or not 0 < wall_cap <= 600
+            or warmup + windows * window_updates > 32 or not 0 < wall_cap <= WALL_CAP_CEILING
             or mode not in ('uniform', 'full') or supervision not in ('frontier', 'all-blocks')
             or supervision == 'all-blocks' and mode != 'uniform'
             or staging not in ('guarded', 'fast', 'prefetch', 'prebuilt')
             or compile_mode not in ('default', 'max-autotune')):
         raise ValueError('invalid bounded probe settings')
+
+
+def run(bundle, output, world_size=1, micro=8, backend='chunk', fused=False, mode='uniform',
+        warmup=4, window_updates=4, windows=3, wall_cap=600, supervision='frontier',
+        staging='guarded', profile=None, compile=False, compile_mode='default',
+        reference=False):
+    validate_settings(world_size=world_size, micro=micro, warmup=warmup,
+                      window_updates=window_updates, windows=windows, wall_cap=wall_cap,
+                      mode=mode, supervision=supervision, staging=staging,
+                      compile_mode=compile_mode)
     with d1_training_execution(supervision, 'cuda'):
         d = DistributedTraining(world_size, 'cuda')
         try:

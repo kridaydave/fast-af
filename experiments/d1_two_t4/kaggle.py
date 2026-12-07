@@ -148,7 +148,7 @@ REFERENCE = {reference!r}
 
 TASK = {task!r}
 if TASK == 'amortised':
-    # A named configuration with no threshold: guard and compiled over 24 timed
+    # A named configuration with no threshold: guard and compiled over 18 timed
     # updates, so the one-time compile is amortised instead of judged inside a
     # six-update window. The frozen gate is not reproduced and no bar is attached.
     module = "experiments.d1_two_t4.amortised"
@@ -423,7 +423,7 @@ def package(bundle, output, dataset=None, reference=False, slug='kridaydave/faaf
             'embedded' if dataset is None else f'dataset:{dataset}'),
         'reference_device': bool(reference), 'provider': 'Kaggle kernel',
         'task': task, 'gpus_pinned': 1,
-        'phase_caps': ({'compile': 420, 'guard': 900, 'compiled': 900, 'job': 2400}
+        'phase_caps': ({'compile': 420, 'guard': 630, 'compiled': 630, 'job': 2400}
                        if task == 'amortised' else
                        {'hardware': 60, 'audit': 2400} if task == 'decode-audit' else
                        {'compile': 420, 'throughput': 300, 'job': 1100}),
@@ -444,7 +444,7 @@ def main(argv=None):
     parser.add_argument('--task', choices=('qualify', 'amortised', 'decode-audit'),
                         default='qualify',
                         help='qualify runs the frozen gate batch; amortised runs the named '
-                             '24-update configuration with no threshold attached; '
+                             '18-update configuration with no threshold attached; '
                              'decode-audit runs the decode-policy degeneration audit against '
                              'a weights dataset')
     parser.add_argument('--mode', choices=('script', 'notebook'), default='script',

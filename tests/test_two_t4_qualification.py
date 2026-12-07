@@ -447,22 +447,22 @@ def test_the_amortised_configuration_reports_a_rate_and_no_threshold(tmp_path):
     """24 timed updates, both poolings, and clears_stop None: a named configuration, no bar."""
     from experiments.d1_two_t4.amortised import (CONFIGURATION, TIMED_UPDATES,
                                                  condition_row)
-    windows = [{'window': index, 'seconds': 56.0, 'gpu_seconds': 56.0, 'consumed': 131072,
+    windows = [{'window': index, 'seconds': 42.0, 'gpu_seconds': 42.0, 'consumed': 131072,
                 'processed': 262144, 'scored': 65557, 'skipped': 0,
                 'peak_allocated_per_rank': 10, 'peak_reserved_per_rank': 20,
                 'updates': [{'seconds': 7.0, 'stage_seconds': 0.02,
                              'compute_seconds': 6.9, 'step_seconds': 0.04}
-                            for _ in range(8)]}
+                            for _ in range(6)]}
                for index in range(3)]
-    benchmark = {'windows': windows, 'timed_seconds': 168.0, 'warmup_seconds': 6.0,
+    benchmark = {'windows': windows, 'timed_seconds': 126.0, 'warmup_seconds': 6.0,
                  'fx_cache': {'added_by_warmup': 0}}
     row = condition_row('compiled', benchmark, seconds_including_untimed=180.0)
-    assert row['timed_updates'] == TIMED_UPDATES == 24
+    assert row['timed_updates'] == TIMED_UPDATES == 18
     assert row['processed_tokens'] == 786432
-    assert abs(row['processed_input_tokens_per_second_wall'] - 786432 / 168.0) < 1e-9
-    assert abs(row['processed_input_tokens_per_second_steady_windows'] - 262144 / 56.0) < 1e-9
+    assert abs(row['processed_input_tokens_per_second_wall'] - 786432 / 126.0) < 1e-9
+    assert abs(row['processed_input_tokens_per_second_steady_windows'] - 262144 / 42.0) < 1e-9
     assert row['clears_stop'] is None and row['gate_verdict'].startswith('named configuration')
-    assert row['timed_seconds_per_update'] == 7.0 and len(row['updates']) == 24
+    assert row['timed_seconds_per_update'] == 7.0 and len(row['updates']) == 18
     assert row['fx_cache'] == {'added_by_warmup': 0}
     assert CONFIGURATION.startswith('compiled-amortised')
 
@@ -483,5 +483,42 @@ def test_the_kernel_can_run_the_amortised_task_instead_of_the_gate(tmp_path):
     assert 'amortised.json' in source
     record = json.loads((out / 'package.json').read_text())
     assert record['task'] == 'amortised'
-    assert record['phase_caps'] == {'compile': 420, 'guard': 900, 'compiled': 900, 'job': 2400}
+    assert record['phase_caps'] == {'compile': 420, 'guard': 630, 'compiled': 630, 'job': 2400}
     assert record['stop_processed_tokens_per_second'] == 6000.0
+
+
+def test_the_amortised_arguments_pass_the_probes_own_validation(tmp_path):
+    """The missing unit: the argv this configuration builds must satisfy the instrument.
+
+    An 870 s wall cap was passed into a 600 s ceiling and the phase died before loading
+    a model. This test asks the probe's validator about the exact arguments instead of
+    asking a bigger number.
+    """
+    import argparse
+    from experiments.d1_two_t4.amortised import (PHASE_CAPS, condition_arguments,
+                                                 wall_cap_for)
+    from scripts.benchmark_d1_parallel import WALL_CAP_CEILING, validate_settings
+
+    assert WALL_CAP_CEILING == 600
+    for name in ('guard', 'compiled'):
+        argv = condition_arguments(tmp_path/'bundle', tmp_path/f'{name}.json', 2, 'chunk-tc',
+                                   PHASE_CAPS[name], ['--staging', 'guarded'])
+        parser = argparse.ArgumentParser()
+        parser.add_argument('--wall-cap', type=float)
+        parser.add_argument('--warmup', type=int)
+        parser.add_argument('--windows', type=int)
+        parser.add_argument('--window-updates', type=int)
+        parser.add_argument('--micro', type=int)
+        parser.add_argument('--world-size', type=int)
+        parsed, _ = parser.parse_known_args(argv[1:])
+        assert parsed.wall_cap == 600 and parsed.wall_cap <= WALL_CAP_CEILING
+        validate_settings(world_size=parsed.world_size, micro=parsed.micro,
+                          warmup=parsed.warmup, window_updates=parsed.window_updates,
+                          windows=parsed.windows, wall_cap=parsed.wall_cap, mode='uniform',
+                          supervision='all-blocks', staging='guarded',
+                          compile_mode='default')
+    assert wall_cap_for(630) == 600 and wall_cap_for(400) == 370
+    with pytest.raises(ValueError, match='invalid bounded probe settings'):
+        validate_settings(world_size=1, micro=2, warmup=1, window_updates=8, windows=3,
+                          wall_cap=870, mode='uniform', supervision='all-blocks',
+                          staging='guarded', compile_mode='default')
