@@ -29,6 +29,17 @@ jobs:
           cache-dependency-path: |
             requirements-data.txt
             requirements-test.txt
+      - name: Reject conflict markers
+        # A stray `>>>>>>>` on master broke two rebases elsewhere in this crew and no
+        # check saw it. The patterns are anchored so a row of `=` inside a markdown
+        # table or a docstring is not a marker, and `.git` is excluded because its own
+        # files legitimately contain them.
+        run: |
+          if grep -rInE '^(<<<<<<< |=======$|>>>>>>> )' . --exclude-dir=.git; then
+            echo 'conflict markers found: resolve them, they are not a merge artefact to keep' >&2
+            exit 1
+          fi
+          echo 'no conflict markers'
       - name: Lint undefined names and syntax
         # `measure()`'s result assembly runs only on CUDA, so nothing in this suite
         # reaches it: a name read before it is assigned passed every check and failed
