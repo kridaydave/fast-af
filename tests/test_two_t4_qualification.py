@@ -388,8 +388,10 @@ def test_kaggle_package_embeds_the_kit_names_the_device_and_keeps_the_bound(tmp_
     assert 'ATTEMPT_CAP = 1200' in source and 'STATUS:' in source
     record = json.loads((script_dir / 'package.json').read_text())
     assert record['mode'] == 'script' and record['gpus_pinned'] == 1
-    assert record['phase_caps'] == {'compile': 420, 'throughput': 300, 'job': 1100}
-    assert record['stop_processed_tokens_per_second'] == 6000.0
+    from experiments.d1_two_t4 import kaggle
+    assert record['phase_caps'] == {'compile': kaggle.COMPILE_CAP,
+                                    'throughput': kaggle.THROUGHPUT_CAP, 'job': kaggle.GATE_JOB_CAP}
+    assert record['stop_processed_tokens_per_second'] == kaggle.STOP_PROCESSED_TOKENS_PER_SECOND
     assert record['bundle'] == 'embedded' and record['reference_device'] is False
     assert len(record['source_commit']) == 40
 
@@ -462,7 +464,7 @@ def test_the_amortised_configuration_reports_a_rate_and_no_threshold(tmp_path):
     assert abs(row['processed_input_tokens_per_second_wall'] - 786432 / 126.0) < 1e-9
     assert abs(row['processed_input_tokens_per_second_steady_windows'] - 262144 / 42.0) < 1e-9
     assert row['clears_stop'] is None and row['gate_verdict'].startswith('named configuration')
-    assert row['timed_seconds_per_update'] == 7.0 and len(row['updates']) == 18
+    assert row['timed_seconds_per_update'] == 7.0 and len(row['updates']) == TIMED_UPDATES
     # The row's own seconds, not its window's: 154.69 repeated six times is what a
     # reader of the first amortised run's rows actually saw.
     assert row['updates'][0]['seconds'] == 7.0
@@ -496,8 +498,11 @@ def test_the_kernel_can_run_the_amortised_task_instead_of_the_gate(tmp_path):
     assert 'amortised.json' in source
     record = json.loads((out / 'package.json').read_text())
     assert record['task'] == 'amortised'
-    assert record['phase_caps'] == {'compile': 420, 'guard': 630, 'compiled': 630, 'job': 2400}
-    assert record['stop_processed_tokens_per_second'] == 6000.0
+    from experiments.d1_two_t4 import kaggle
+    from experiments.d1_two_t4.amortised import JOB_CAP, PHASE_CAPS
+    assert record['phase_caps'] == {'compile': PHASE_CAPS['compile'], 'guard': PHASE_CAPS['guard'],
+                                    'compiled': PHASE_CAPS['compiled'], 'job': JOB_CAP}
+    assert record['stop_processed_tokens_per_second'] == kaggle.STOP_PROCESSED_TOKENS_PER_SECOND
 
 
 def test_the_amortised_arguments_pass_the_probes_own_validation(tmp_path):
@@ -586,3 +591,14 @@ def test_a_failed_diagnostic_reports_nothing_rather_than_a_zero(tmp_path):
                           tmp_path / 'missing-again.json', 124)
     assert row['first_process'] is None and row['second_process'] is None and row['trace'] is None
     assert row['timed_windows_added_cache_entries'] is None
+
+
+def test_the_frozen_stop_is_typed_once_and_here():
+    """6,000 processed tokens/s is the person's frozen stop: this is the only literal.
+
+    Everything else — the package's published record, the gate's verdict, the tests —
+    reads this constant, so moving the stop is one edit and not a hunt for copies.
+    """
+    from experiments.d1_two_t4.qualify import STOP_PROCESSED_TOKENS_PER_SECOND
+
+    assert STOP_PROCESSED_TOKENS_PER_SECOND == 6000.0

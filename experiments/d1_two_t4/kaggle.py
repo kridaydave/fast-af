@@ -40,6 +40,27 @@ if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from scripts.train_diffusion import load_manifest
 from experiments.d1_two_t4 import package as colab_package
+from experiments.d1_two_t4.qualify import STOP_PROCESSED_TOKENS_PER_SECOND
+
+# The gate's own caps, named once so the package and the tests read the same numbers.
+COMPILE_CAP = 420
+THROUGHPUT_CAP = 300
+AUDIT_CAP = 2400
+GATE_JOB_CAP = 1100   # the gate task's phase budget, as the generated kernel states it
+
+
+def amortised_caps():
+    """The amortised configuration's caps, read from the module that enforces them.
+
+    Not a copy: 630 s is the probe's 600 s ceiling plus its boot allowance, so a
+    literal here would be a second place to keep right when the ceiling moves.
+    """
+    from experiments.d1_two_t4.amortised import JOB_CAP as amortised_job_cap
+    from experiments.d1_two_t4.amortised import PHASE_CAPS as amortised_phase_caps
+    return {'compile': amortised_phase_caps['compile'],
+            'guard': amortised_phase_caps['guard'],
+            'compiled': amortised_phase_caps['compiled'],
+            'job': amortised_job_cap}
 
 NOTEBOOK = 'd1-dense-qualification-kaggle.ipynb'
 KERNEL = 'd1-dense-qualification.py'
@@ -423,13 +444,13 @@ def package(bundle, output, dataset=None, reference=False, slug='kridaydave/faaf
             'embedded' if dataset is None else f'dataset:{dataset}'),
         'reference_device': bool(reference), 'provider': 'Kaggle kernel',
         'task': task, 'gpus_pinned': 1,
-        'phase_caps': ({'compile': 420, 'guard': 630, 'compiled': 630, 'job': 2400}
-                       if task == 'amortised' else
-                       {'hardware': 60, 'audit': 2400} if task == 'decode-audit' else
-                       {'compile': 420, 'throughput': 300, 'job': 1100}),
+        'phase_caps': (amortised_caps() if task == 'amortised' else
+                       {'hardware': 60, 'audit': AUDIT_CAP} if task == 'decode-audit' else
+                       {'compile': COMPILE_CAP, 'throughput': THROUGHPUT_CAP, 'job': GATE_JOB_CAP}),
         # The audit carries no throughput stop: it measures degeneracy at a fixed
         # generation length, so a processed-token rate has nothing to clear here.
-        'stop_processed_tokens_per_second': (None if task == 'decode-audit' else 6000.0)},
+        'stop_processed_tokens_per_second': (None if task == 'decode-audit'
+                                             else STOP_PROCESSED_TOKENS_PER_SECOND)},
         indent=2) + '\n')
     return output
 

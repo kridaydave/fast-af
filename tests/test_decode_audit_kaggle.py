@@ -56,7 +56,10 @@ def test_the_kernel_runs_the_audit_task_and_keeps_its_own_caps(tmp_path):
 
     record = json.loads((out/'package.json').read_text())
     assert record['task'] == 'decode-audit'
-    assert record['phase_caps'] == {'hardware': 60, 'audit': 2400}
+    from experiments.d1_two_t4 import kaggle
+    from experiments.d1_two_t4.qualify import PHASE_CAPS as GATE_PHASE_CAPS
+    assert record['phase_caps'] == {'hardware': GATE_PHASE_CAPS['hardware'],
+                                    'audit': kaggle.AUDIT_CAP}
     assert record['stop_processed_tokens_per_second'] is None
     assert record['bundle'] == 'weights-dataset'
     assert len(record['sources_sha256']) == 64
@@ -64,20 +67,26 @@ def test_the_kernel_runs_the_audit_task_and_keeps_its_own_caps(tmp_path):
 
 def test_the_gate_tasks_keep_their_caps_and_their_stop(tmp_path):
     """The audit's caps are its own: nothing here moves the frozen gate's numbers."""
+    from experiments.d1_two_t4 import kaggle
+    from experiments.d1_two_t4.amortised import JOB_CAP as AMORTISED_JOB_CAP
+    from experiments.d1_two_t4.amortised import PHASE_CAPS as AMORTISED_PHASE_CAPS
     from experiments.d1_two_t4.synthetic_bundle import build
     bundle = tmp_path / 'fixture'
     build(bundle, train_sequences=4, validation_sequences=1)
     gate = json.loads((package_kaggle(bundle, tmp_path / 'gate')/'package.json').read_text())
-    assert gate['phase_caps'] == {'compile': 420, 'throughput': 300, 'job': 1100}
-    assert gate['stop_processed_tokens_per_second'] == 6000.0
+    assert gate['phase_caps'] == {'compile': kaggle.COMPILE_CAP,
+                                  'throughput': kaggle.THROUGHPUT_CAP, 'job': kaggle.GATE_JOB_CAP}
+    assert gate['stop_processed_tokens_per_second'] == kaggle.STOP_PROCESSED_TOKENS_PER_SECOND
     amortised = json.loads((package_kaggle(bundle, tmp_path / 'amortised',
                                            task='amortised')/'package.json').read_text())
     # The amortised phases are 630 s because the bounded probe's own wall ceiling is
     # 600 s and it RAISES when reached, so the configuration's cap has to sit just
     # above that ceiling rather than at a round 900 that the instrument refuses.
-    assert amortised['phase_caps'] == {'compile': 420, 'guard': 630, 'compiled': 630,
-                                       'job': 2400}
-    assert amortised['stop_processed_tokens_per_second'] == 6000.0
+    assert amortised['phase_caps'] == {'compile': AMORTISED_PHASE_CAPS['compile'],
+                                       'guard': AMORTISED_PHASE_CAPS['guard'],
+                                       'compiled': AMORTISED_PHASE_CAPS['compiled'],
+                                       'job': AMORTISED_JOB_CAP}
+    assert amortised['stop_processed_tokens_per_second'] == kaggle.STOP_PROCESSED_TOKENS_PER_SECOND
 
 
 def test_the_audit_needs_a_weights_dataset_and_names_what_is_missing(tmp_path):
