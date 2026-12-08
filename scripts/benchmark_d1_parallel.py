@@ -49,7 +49,7 @@ def validate_settings(*, world_size, micro, warmup, window_updates, windows, wal
 def run(bundle, output, world_size=1, micro=8, backend='chunk', fused=False, mode='uniform',
         warmup=4, window_updates=4, windows=3, wall_cap=600, supervision='frontier',
         staging='guarded', profile=None, compile=False, compile_mode='default',
-        reference=False):
+        reference=False, trace_warmup=False):
     validate_settings(world_size=world_size, micro=micro, warmup=warmup,
                       window_updates=window_updates, windows=windows, wall_cap=wall_cap,
                       mode=mode, supervision=supervision, staging=staging,
@@ -59,7 +59,7 @@ def run(bundle, output, world_size=1, micro=8, backend='chunk', fused=False, mod
         try:
             return measure(d, bundle, output, micro, backend, fused, mode, warmup,
                            window_updates, windows, wall_cap, supervision, staging, profile,
-                           compile, compile_mode, reference)
+                           compile, compile_mode, reference, trace_warmup)
         finally:
             d.close()
 
@@ -79,9 +79,62 @@ def fx_cache_stats():
     return {'dir': root, 'entries': entries}
 
 
+def dynamo_counters():
+    """torch._dynamo's own tallies as a flat dict, so a graph break is counted not inferred."""
+    try:
+        from torch._dynamo.utils import counters
+    except Exception:
+        return None
+    flat = {}
+    for group, values in counters.items():
+        if not isinstance(values, dict):
+            continue
+        for key, value in values.items():
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                flat[f'{group}.{key}'] = value
+    return flat
+
+
+def counter_delta(before, after):
+    """Counters that moved, and only those: an unchanged tally is the zero-recompile witness."""
+    if before is None or after is None:
+        return None
+    return {key: after[key] - before.get(key, 0) for key in after if after[key] != before.get(key, 0)}
+
+
+WARMUP_CATEGORIES = (
+    ('dynamo', ('torchdynamo', 'torch-compiled region', 'compile_fx', 'fx_graph')),
+    ('inductor', ('compiledfunction', 'async_compile', 'pycodecache', 'graphlowering',
+                  'scheduler', 'inductor')),
+    ('triton', ('triton', 'autotuner', 'benchmark', 'max_autotune')),
+    ('optimizer', ('optimizer', 'adam', 'multi_tensor')),
+    ('allocator', ('cudamalloc', 'cudacachingallocator', 'aten::empty', 'aten::zeros', 'aten::to')),
+)
+
+
+def warmup_categories(events):
+    """Sum each event's larger of self CPU and self device seconds into a named bucket.
+
+    A name-matching heuristic, published beside the raw events so a reader can check the
+    assignment. CPU and device work overlap, so the buckets do not sum to the warmup.
+    """
+    totals = {name: 0.0 for name, _ in WARMUP_CATEGORIES}
+    totals['other'] = 0.0
+    for event in events:
+        lowered = event['name'].lower()
+        seconds = max(event['cpu_self_s'], event['cuda_self_s'])
+        for name, patterns in WARMUP_CATEGORIES:
+            if any(pattern in lowered for pattern in patterns):
+                totals[name] += seconds
+                break
+        else:
+            totals['other'] += seconds
+    return totals
+
+
 def measure(d, bundle, output, micro, backend, fused, mode, warmup, window_updates, windows, wall_cap,
             supervision, staging='guarded', profile=None, compile=False, compile_mode='default',
-            reference=False):
+            reference=False, trace_warmup=False):
     device = d.device
     manifest = load_manifest(bundle, verify_hashes=True)
     if manifest['seq_len'] != 1024 or bundle_vocab(bundle) != 32000:
@@ -178,11 +231,34 @@ def measure(d, bundle, output, micro, backend, fused, mode, warmup, window_updat
                 'compute_seconds': computed_at - staged_at,
                 'step_seconds': ended - computed_at,
                 'stage_segments': dict(staged_update.segments)}
+    trace = None
     warm_begin = time.monotonic()
-    warm = [update() for _ in range(warmup)]
-    torch.cuda.synchronize(device)
+    trace_counters_before = dynamo_counters() if trace_warmup else None
+    trace_cache_before = fx_cache_stats() if trace_warmup else None
+    if trace_warmup:
+        from torch.profiler import profile as torch_profile, ProfilerActivity
+        with torch_profile(activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA]) as profiled:
+            warm = [update() for _ in range(warmup)]
+            torch.cuda.synchronize(device)
+    else:
+        warm = [update() for _ in range(warmup)]
+        torch.cuda.synchronize(device)
     warmup_seconds = time.monotonic() - warm_begin
     cache_after = fx_cache_stats()
+    if trace_warmup:
+        events = [{'name': event.key, 'calls': event.count,
+                   'cpu_self_s': event.self_cpu_time_total / 1e6,
+                   'cuda_self_s': getattr(event, 'self_device_time_total', 0) / 1e6}
+                  for event in profiled.key_averages()]
+        events.sort(key=lambda row: row['cpu_self_s'] + row['cuda_self_s'], reverse=True)
+        trace = {'seconds_under_profiler': warmup_seconds,
+                 'counters': counter_delta(trace_counters_before, dynamo_counters()),
+                 'fx_cache': {'before': trace_cache_before, 'after': cache_after},
+                 'categories': warmup_categories(events),
+                 'top_events': events[:25],
+                 'note': ('the warmup only, profiler attached: these seconds are not the '
+                          'untraced warmup, and the categories do not sum to them because '
+                          'host and device work overlap')}
     result['warmup'] = warm
     # Read after the untimed update, not before the windows: the field answers
     # "did this process start on a cache a previous process filled", so the
@@ -191,16 +267,26 @@ def measure(d, bundle, output, micro, backend, fused, mode, warmup, window_updat
                           'added_by_warmup': (None if cache_before['entries'] is None
                                               or cache_after['entries'] is None else
                                               cache_after['entries'] - cache_before['entries'])}
+    if trace is not None:
+        result['warmup_trace'] = trace
     for window in range(windows):
         d.barrier(); torch.cuda.synchronize(device); torch.cuda.reset_peak_memory_stats(device)
+        window_counters = dynamo_counters()
+        window_cache = fx_cache_stats()
         start = time.monotonic()
         rows = [update() for _ in range(window_updates)]
         torch.cuda.synchronize(device); d.barrier()
         seconds = time.monotonic() - start
+        after_window_cache = fx_cache_stats()
         totals = {key: sum(row[key] for row in rows) for key in ('consumed', 'processed', 'scored', 'skipped')}
         window_row = {'window': window, 'seconds': seconds, 'gpu_seconds': seconds * d.world_size,
                       **totals, 'updates': rows, 'peak_allocated_per_rank': torch.cuda.max_memory_allocated(device),
                       'peak_reserved_per_rank': torch.cuda.max_memory_reserved(device),
+                      'fx_cache_entries': window_cache['entries'],
+                      'fx_cache_added_in_window': (None if window_cache['entries'] is None
+                                                   or after_window_cache['entries'] is None else
+                                                   after_window_cache['entries'] - window_cache['entries']),
+                      'dynamo_in_window': counter_delta(window_counters, dynamo_counters()),
                       **{key + '_tokens_per_second': totals[key] / seconds for key in ('consumed', 'processed', 'scored')}}
         if d.world_size > 1:
             import torch.distributed as dist
@@ -358,6 +444,9 @@ def main():
     p.add_argument('--compile', action='store_true')
     p.add_argument('--compile-mode', choices=('default', 'max-autotune'), default='default')
     p.add_argument('--profile', type=Path)
+    p.add_argument('--trace-warmup', action='store_true',
+                   help='profile the untimed warmup and report where its seconds go; the '
+                        'timed windows are untouched and its numbers are the timed ones')
     p.add_argument('--reference-device', action='store_true',
                    help='time a non-T4 host as a separate configuration; it cannot clear '
                         'the frozen 6,000 T4 stop')
@@ -375,7 +464,8 @@ def main():
         return
     run(a.bundle, a.out, a.world_size, a.micro, a.backend, a.fused, a.mode,
         a.warmup, a.window_updates, a.windows, a.wall_cap, a.supervision,
-        a.staging, a.profile, a.compile, a.compile_mode, a.reference_device)
+        a.staging, a.profile, a.compile, a.compile_mode, a.reference_device,
+        a.trace_warmup)
 
 
 if __name__ == '__main__':
