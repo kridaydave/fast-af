@@ -101,6 +101,7 @@ def measure(d, bundle, output, micro, backend, fused, mode, warmup, window_updat
                       staging='guarded' if staging == 'prebuilt' else staging,
                       torch_compile=compile, compile_mode=compile_mode,
                       device='cuda', amp=True, amp_init_scale=8, batch_size=micro, grad_accum=64 // micro)
+    cache_before = fx_cache_stats()
     model = build_model(cfg, 32000, 1024).to(device).train()
     if compile:
         # Compiled before wrap and optimizer; Inductor compiles on the first
@@ -119,10 +120,6 @@ def measure(d, bundle, output, micro, backend, fused, mode, warmup, window_updat
               'staging': staging, 'torch_compile': compile, 'compile_mode': compile_mode,
               'deterministic_algorithms': torch.are_deterministic_algorithms_enabled(),
               'precision': 'fp16 autocast; fp32 state/solve/optimizer',
-              'fx_cache': {'before_warmup': cache_before, 'after_warmup': cache_after,
-                           'added_by_warmup': (None if cache_before['entries'] is None
-                                               or cache_after['entries'] is None else
-                                               cache_after['entries'] - cache_before['entries'])},
               'validation_included': False, 'checkpoint_included': False,
               'provenance': bundle_provenance(bundle, manifest),
               'source_sha256': {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
@@ -181,13 +178,19 @@ def measure(d, bundle, output, micro, backend, fused, mode, warmup, window_updat
                 'compute_seconds': computed_at - staged_at,
                 'step_seconds': ended - computed_at,
                 'stage_segments': dict(staged_update.segments)}
-    cache_before = fx_cache_stats()
     warm_begin = time.monotonic()
     warm = [update() for _ in range(warmup)]
     torch.cuda.synchronize(device)
     warmup_seconds = time.monotonic() - warm_begin
     cache_after = fx_cache_stats()
     result['warmup'] = warm
+    # Read after the untimed update, not before the windows: the field answers
+    # "did this process start on a cache a previous process filled", so the
+    # after-reading has to include what this process's own warmup compiled.
+    result['fx_cache'] = {'before_warmup': cache_before, 'after_warmup': cache_after,
+                          'added_by_warmup': (None if cache_before['entries'] is None
+                                              or cache_after['entries'] is None else
+                                              cache_after['entries'] - cache_before['entries'])}
     for window in range(windows):
         d.barrier(); torch.cuda.synchronize(device); torch.cuda.reset_peak_memory_stats(device)
         start = time.monotonic()

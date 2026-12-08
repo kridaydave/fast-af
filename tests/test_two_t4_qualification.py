@@ -444,7 +444,7 @@ def test_inductor_cache_counts_say_whether_a_warmup_recompiled(tmp_path, monkeyp
 
 
 def test_the_amortised_configuration_reports_a_rate_and_no_threshold(tmp_path):
-    """24 timed updates, both poolings, and clears_stop None: a named configuration, no bar."""
+    """18 timed updates, both poolings, and clears_stop None: a named configuration, no bar."""
     from experiments.d1_two_t4.amortised import (CONFIGURATION, TIMED_UPDATES,
                                                  condition_row)
     windows = [{'window': index, 'seconds': 42.0, 'gpu_seconds': 42.0, 'consumed': 131072,
@@ -465,6 +465,15 @@ def test_the_amortised_configuration_reports_a_rate_and_no_threshold(tmp_path):
     assert row['timed_seconds_per_update'] == 7.0 and len(row['updates']) == 18
     assert row['fx_cache'] == {'added_by_warmup': 0}
     assert CONFIGURATION.startswith('compiled-amortised')
+
+
+def test_the_amortised_note_is_built_from_its_own_update_count():
+    """Prose that disagrees with the field beside it is the record contradicting itself."""
+    import re
+
+    from experiments.d1_two_t4.amortised import NOTE, TIMED_UPDATES
+
+    assert re.findall(r'\d+', NOTE) == [str(TIMED_UPDATES)]
 
 
 def test_the_kernel_can_run_the_amortised_task_instead_of_the_gate(tmp_path):
