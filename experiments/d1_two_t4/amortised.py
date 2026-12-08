@@ -131,7 +131,8 @@ def condition_row(name, benchmark, seconds_including_untimed):
         'timed_seconds_per_update': timed / (len(windows) * UPDATES_PER_WINDOW),
         'clears_stop': None,
         'gate_verdict': 'named configuration: no threshold attached',
-        'updates': [{'window': w['window'], 'seconds': w['seconds'],
+        'updates': [{'window': w['window'], 'seconds': u.get('seconds'),
+                     'window_seconds': w['seconds'],
                      'stage_seconds': u.get('stage_seconds'),
                      'compute_seconds': u.get('compute_seconds'),
                      'step_seconds': u.get('step_seconds')}
