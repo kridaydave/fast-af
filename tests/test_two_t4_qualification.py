@@ -535,3 +535,54 @@ def test_the_amortised_arguments_pass_the_probes_own_validation(tmp_path):
         validate_settings(world_size=1, micro=2, warmup=1, window_updates=8, windows=3,
                           wall_cap=870, mode='uniform', supervision='all-blocks',
                           staging='guarded', compile_mode='default')
+
+
+def test_the_warmup_trace_buckets_events_and_reports_only_moved_counters():
+    """A graph break has to be visible: counters that did not move are the zero-recompile witness."""
+    from scripts.benchmark_d1_parallel import counter_delta, warmup_categories
+
+    assert counter_delta({'stats.frames': 1, 'stats.unique_graphs': 1},
+                         {'stats.frames': 1, 'stats.unique_graphs': 4}) == {'stats.unique_graphs': 3}
+    assert counter_delta(None, {'stats.frames': 1}) is None
+    events = [{'name': 'TorchDynamo cache lookup', 'cpu_self_s': 3.0, 'cuda_self_s': 0.0},
+              {'name': 'triton_poi_fused_add_0', 'cpu_self_s': 0.1, 'cuda_self_s': 2.0},
+              {'name': 'aten::mm', 'cpu_self_s': 0.5, 'cuda_self_s': 0.2}]
+    totals = warmup_categories(events)
+    assert totals['dynamo'] == 3.0 and totals['triton'] == 2.0 and totals['other'] == 0.5
+
+
+def test_the_warmup_diagnostics_carry_the_trace_and_the_second_process(tmp_path):
+    """Where the warmup's seconds went, and whether a repeat against the same cache pays them again."""
+    import json
+
+    from experiments.d1_two_t4.amortised import diagnostics_row
+
+    (tmp_path / 'compiled.json').write_text(json.dumps({
+        'warmup_seconds': 198.65, 'fx_cache': {'added_by_warmup': 2},
+        'windows': [{'window': 0, 'seconds': 42.7, 'fx_cache_added_in_window': 0,
+                     'dynamo_in_window': {}},
+                    {'window': 1, 'seconds': 41.05, 'fx_cache_added_in_window': 1,
+                     'dynamo_in_window': {'stats.unique_graphs': 1}}]}))
+    (tmp_path / 'warmup-trace.json').write_text(json.dumps({
+        'warmup_trace': {'seconds_under_profiler': 231.0, 'categories': {'dynamo': 4.0}}}))
+    (tmp_path / 'compiled-again.json').write_text(json.dumps({
+        'warmup_seconds': 197.9, 'fx_cache': {'added_by_warmup': 0},
+        'windows': [{'window': 0, 'seconds': 42.0}]}))
+    row = diagnostics_row(tmp_path / 'compiled.json', tmp_path / 'warmup-trace.json', 0,
+                          tmp_path / 'compiled-again.json', 0)
+    assert row['first_process']['warmup_seconds'] == 198.65
+    assert row['timed_windows_added_cache_entries'] == 1
+    assert row['timed_windows_dynamo_changes'] == 1
+    assert row['second_process']['warmup_seconds'] == 197.9
+    assert row['second_process']['fx_cache_added_by_warmup'] == 0
+    assert row['trace']['categories'] == {'dynamo': 4.0}
+
+
+def test_a_failed_diagnostic_reports_nothing_rather_than_a_zero(tmp_path):
+    """A diagnostic that did not run is null, not 0: a zero here would read as 'no recompiles'."""
+    from experiments.d1_two_t4.amortised import diagnostics_row
+
+    row = diagnostics_row(tmp_path / 'missing.json', tmp_path / 'missing-trace.json', 1,
+                          tmp_path / 'missing-again.json', 124)
+    assert row['first_process'] is None and row['second_process'] is None and row['trace'] is None
+    assert row['timed_windows_added_cache_entries'] is None

@@ -112,6 +112,63 @@ def condition_arguments(bundle, path, micro, backend, cap, extra, reference=Fals
     return argv
 
 
+def diagnostics_row(first_path, trace_path, trace_code, again_path, again_code):
+    """Where the compiled warmup's seconds go, and whether a second process pays them again.
+
+    Read from three artifacts, each written by its own process: the compiled condition, the
+    same condition with the warmup profiled, and the same condition run a second time against
+    the cache the first one left. Nothing here feeds a rate.
+    """
+    row = {'first_process': None, 'second_process': None, 'trace': None,
+           'timed_windows_added_cache_entries': None, 'timed_windows_dynamo_changes': None}
+    first_path = Path(first_path)
+    if first_path.exists():
+        first = json.loads(first_path.read_text())
+        windows = first.get('windows', [])
+        row['first_process'] = {
+            'warmup_seconds': first.get('warmup_seconds'),
+            'fx_cache_added_by_warmup': (first.get('fx_cache') or {}).get('added_by_warmup'),
+            'timed_seconds': sum(window['seconds'] for window in windows),
+            'windows': [{'window': window['window'],
+                         'fx_cache_added_in_window': window.get('fx_cache_added_in_window'),
+                         'dynamo_in_window': window.get('dynamo_in_window')}
+                        for window in windows]}
+        row['timed_windows_added_cache_entries'] = sum(
+            window.get('fx_cache_added_in_window') or 0 for window in windows)
+        row['timed_windows_dynamo_changes'] = sum(
+            len(window.get('dynamo_in_window') or {}) for window in windows)
+    again_path = Path(again_path)
+    if again_code == 0 and again_path.exists():
+        again = json.loads(again_path.read_text())
+        row['second_process'] = {
+            'warmup_seconds': again.get('warmup_seconds'),
+            'fx_cache_added_by_warmup': (again.get('fx_cache') or {}).get('added_by_warmup'),
+            'timed_seconds': sum(window['seconds'] for window in again.get('windows', []))}
+    trace_path = Path(trace_path)
+    if trace_code == 0 and trace_path.exists():
+        trace = json.loads(trace_path.read_text()).get('warmup_trace')
+        if trace is not None:
+            row['trace'] = trace
+    return row
+
+
+def attribute_warmup(out, phases, bundle, micro, backend, reference, started, env):
+    """Run both diagnostics in their own processes, after a measurement that has landed."""
+    out = Path(out)
+    compiled = ['--staging', 'guarded', '--compile', '--compile-mode', 'default']
+    trace_path = out/'warmup-trace.json'
+    again_path = out/'compiled-again.json'
+    for stale in (trace_path, again_path):
+        stale.unlink(missing_ok=True)
+    trace_argv = condition_arguments(bundle, trace_path, micro, backend, PHASE_CAPS['compiled'],
+                                     compiled + ['--trace-warmup'], reference)
+    trace_code = phase(out, phases, 'warmup-trace', trace_argv, PHASE_CAPS['compiled'], started, env)
+    again_argv = condition_arguments(bundle, again_path, micro, backend, PHASE_CAPS['compiled'],
+                                     compiled, reference)
+    again_code = phase(out, phases, 'compiled-again', again_argv, PHASE_CAPS['compiled'], started, env)
+    return diagnostics_row(out/'compiled.json', trace_path, trace_code, again_path, again_code)
+
+
 def condition_row(name, benchmark, seconds_including_untimed):
     """One condition's both poolings, its update count, and its lever ratio inputs."""
     windows = benchmark['windows']
@@ -218,6 +275,13 @@ def run(bundle, out, micro, backend, reference=False):
                                'peak_ratio': (compiled['peak_allocated_bytes_per_device']
                                               / guard['peak_allocated_bytes_per_device'])}
             result['status'] = 'MEASURED'
+            # TBE-203: only after a measurement has landed, and in their own processes,
+            # so the timed configuration above is unchanged and nothing here can void it.
+            try:
+                result['diagnostics'] = attribute_warmup(out, phases, bundle, micro, backend,
+                                                         reference, started, env)
+            except BaseException as error:
+                result['diagnostics'] = {'status': f'{type(error).__name__}: {error}'[:500]}
         elif any(row['status'] != 'PASS' for row in conditions):
             result['status'] = conditions[-1]['status']
         else:
