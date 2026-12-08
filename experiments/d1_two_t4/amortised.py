@@ -48,6 +48,11 @@ CONFIGURATION = 'compiled-amortised/v1'
 # 24. 18 keeps ~110 s of margin on the slower condition and still amortises the
 # one-time compile over three times the gate's work.
 TIMED_UPDATES = 18
+# Built from TIMED_UPDATES, never typed out: a note that says "24" beside a
+# `timed_updates` field of 18 is the record contradicting itself in the same file.
+NOTE = ('named configuration with no threshold attached: it measures how the compiled '
+        f'lever amortises over {TIMED_UPDATES} timed updates, and it is not the '
+        'frozen six-update gate')
 PHASE_CAPS = {'hardware': 60, 'compile': 420, 'guard': 630, 'compiled': 630}
 JOB_CAP = 2400
 WARMUP_UPDATES = 1
@@ -144,9 +149,7 @@ def run(bundle, out, micro, backend, reference=False):
     result = {'schema': SCHEMA, 'configuration': CONFIGURATION, 'status': 'RUNNING',
               'timed_updates': TIMED_UPDATES, 'warmup_updates': WARMUP_UPDATES,
               'thresholds': None,
-              'note': ('named configuration with no threshold attached: it measures how the '
-                       'compiled lever amortises over 24 timed updates, and it is not the '
-                       'frozen six-update gate')}
+              'note': NOTE}
     cache = out/'inductor-cache'
     cache.mkdir(parents=True, exist_ok=True)
     env = {'TORCHINDUCTOR_FX_GRAPH_CACHE': '1', 'TORCHINDUCTOR_CACHE_DIR': str(cache)}
