@@ -463,6 +463,10 @@ def test_the_amortised_configuration_reports_a_rate_and_no_threshold(tmp_path):
     assert abs(row['processed_input_tokens_per_second_steady_windows'] - 262144 / 42.0) < 1e-9
     assert row['clears_stop'] is None and row['gate_verdict'].startswith('named configuration')
     assert row['timed_seconds_per_update'] == 7.0 and len(row['updates']) == 18
+    # The row's own seconds, not its window's: 154.69 repeated six times is what a
+    # reader of the first amortised run's rows actually saw.
+    assert row['updates'][0]['seconds'] == 7.0
+    assert row['updates'][0]['window_seconds'] == 42.0
     assert row['fx_cache'] == {'added_by_warmup': 0}
     assert CONFIGURATION.startswith('compiled-amortised')
 
